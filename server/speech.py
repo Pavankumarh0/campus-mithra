@@ -78,7 +78,7 @@ def _keyterms(hint: str) -> list[str]:
 
     kb/meta.json carries the vocabulary as one comma-separated string, which is
     what Whisper wants. Sarvam wants a JSON list instead, at most 50 entries of
-    at most 64 characters, and it is what makes Oxford, KCET and COMEDK come back
+    at most 64 characters, and it is what makes BIET, KCET and COMEDK come back
     spelled correctly.
     """
     terms = []
@@ -104,10 +104,16 @@ def _describe_sarvam_error(status: int, body: str) -> str:
     return f"Sarvam STT error - HTTP {status}: {hint}" + (f"\n  API message: {detail}" if detail else "")
 
 
+_sarvam_http = None      # kept open between questions: a new connection costs about 0.3 s
+
+
 def _sarvam_transcribe(filename: str, data: bytes, mime: str, hint: str = "") -> tuple[str, str | None]:
     """(transcript, detected language code). With SARVAM_LANGUAGE=unknown Sarvam
     detects the language (Kannada, Hindi, English, and mixes of them)."""
     import httpx
+    global _sarvam_http
+    if _sarvam_http is None:
+        _sarvam_http = httpx.Client(limits=httpx.Limits(keepalive_expiry=120))
 
     key = os.getenv("SARVAM_API_KEY", "").strip()
     if not key:
@@ -125,7 +131,7 @@ def _sarvam_transcribe(filename: str, data: bytes, mime: str, hint: str = "") ->
         form["keyterms"] = json.dumps(terms)
 
     try:
-        r = httpx.post(SARVAM_STT_URL, headers={"api-subscription-key": key},
+        r = _sarvam_http.post(SARVAM_STT_URL, headers={"api-subscription-key": key},
                        files={"file": (filename, data, mime)}, data=form, timeout=90)
     except httpx.TimeoutException as exc:
         raise SttError("Sarvam API timed out. Check the network and retry.") from exc
@@ -229,10 +235,7 @@ def mp3_to_u8(mp3: bytes, rate: int = 8000) -> bytes:
     return np.clip(x * 127 + 128, 0, 255).astype(np.uint8).tobytes()
 
 
-def mp3_to_pcm16(mp3: bytes, rate: int = 16000) -> bytes:
-    """MP3 -> signed 16-bit little-endian mono PCM, for an I2S amplifier such as
-    the MAX98357A. Twice the sample rate and 256x the resolution of the 8-bit
-    DAC format above, which stays as it is for the DAC kiosk."""
+def _decode_mp3(mp3: bytes, rate: int) -> np.ndarray:
     import av
     rs = av.AudioResampler(format="s16", layout="mono", rate=rate)
     parts = []
@@ -240,7 +243,50 @@ def mp3_to_pcm16(mp3: bytes, rate: int = 16000) -> bytes:
         for fr in c.decode(audio=0):
             parts += [f.to_ndarray().reshape(-1) for f in rs.resample(fr)]
     parts += [f.to_ndarray().reshape(-1) for f in rs.resample(None)]
-    x = np.concatenate(parts).astype(np.float32)
+    return np.concatenate(parts).astype(np.float32)
+
+
+def _trim(x: np.ndarray, rate: int) -> np.ndarray:
+    """Cut the silence edge-tts puts around a clip (0.25 s before, 0.85 s after)."""
+    loud = np.flatnonzero(np.abs(x) > 300)
+    if loud.size == 0:
+        return x
+    return x[max(0, loud[0] - rate // 20): loud[-1] + rate // 8]
+
+
+def split_for_speech(text: str, most: int = 4) -> list[str]:
+    """Sentences to synthesise side by side; short ones are joined to a neighbour."""
+    out: list[str] = []
+    for s in re.split(r"(?<=[.!?\u0964])\s+", text.strip()):
+        if out and (len(out[-1]) < 40 or len(out) >= most):
+            out[-1] += " " + s
+        else:
+            out.append(s)
+    return out
+
+
+async def synth_pcm16(text: str, voice: str, rate: int = 16000) -> bytes:
+    """Text -> the kiosk's PCM. A long answer takes about as long as its slowest
+    sentence, instead of all of them one after another."""
+    import asyncio
+    clips = await asyncio.gather(*(synth_mp3(s, voice) for s in split_for_speech(text)))
+
+    def join() -> bytes:
+        gap, parts = np.zeros(rate // 5, dtype=np.float32), []
+        for c in clips:
+            parts += [gap, _trim(_decode_mp3(c, rate), rate)] if parts else [_trim(_decode_mp3(c, rate), rate)]
+        return _loud_pcm16(np.concatenate(parts))
+    return await asyncio.to_thread(join)
+
+
+def mp3_to_pcm16(mp3: bytes, rate: int = 16000) -> bytes:
+    """MP3 -> signed 16-bit little-endian mono PCM, for an I2S amplifier such as
+    the MAX98357A. Twice the sample rate and 256x the resolution of the 8-bit
+    DAC format above, which stays as it is for the DAC kiosk."""
+    return _loud_pcm16(_decode_mp3(mp3, rate))
+
+
+def _loud_pcm16(x: np.ndarray) -> bytes:
     x = x / (np.abs(x).max() or 1)                          # peak at full scale
     # Loudness. Peak-normalised speech is still quiet on average (its RMS sits
     # near -18 dBFS), and on a small speaker it is average level that sounds

@@ -34,6 +34,9 @@
 #define AMP_BCLK          26
 #define AMP_LRC           25
 #define AMP_DIN           22
+// The same data is also sent on this spare pin, so the amp's DIN wire can be
+// moved here when GPIO22 is suspect (something was pulling it up). -1 = off.
+#define AMP_DIN_ALT       33
 #define PLAY_RATE         16000    // must equal ESP_I2S_RATE in the server .env
 #define PLAY_VOLUME       100      // 0-100 at boot (full scale); the PC can lower it with VOL:<n>
 #define SPEAKER_GAIN      2        // 2x digital gain (+6 dB), saturating peaks to prevent integer wrap

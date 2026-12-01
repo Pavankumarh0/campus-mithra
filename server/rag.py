@@ -6,6 +6,9 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 
 log = logging.getLogger("rag")
 
+# Kept open between questions: setting up a new connection costs about 0.3 s.
+_HTTP = httpx.Client(limits=httpx.Limits(keepalive_expiry=120))
+
 
 def load_chunks(kb_dir: Path):
     chunks = []
@@ -48,7 +51,8 @@ class Retriever:
 
     def _embed_ollama(self, texts, query):
         pre = "task: search result | query: " if query else "title: none | text: "
-        r = httpx.post(f"{self.url}/api/embed", json={"model": self.model, "input": [pre + t for t in texts]}, timeout=120)
+        r = _HTTP.post(f"{self.url}/api/embed", json={"model": self.model, "input": [pre + t for t in texts],
+                              "keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "60m")}, timeout=120)
         r.raise_for_status()
         return np.array(r.json()["embeddings"], dtype=np.float32)
 
@@ -74,7 +78,7 @@ class Retriever:
             # kiosk is worth a couple of seconds' wait rather than a silent drop to
             # keyword-only retrieval.
             for attempt in range(4):
-                r = httpx.post(
+                r = _HTTP.post(
                     f"https://generativelanguage.googleapis.com/v1beta/{model}:batchEmbedContents",
                     headers={"x-goog-api-key": key}, json=body, timeout=180)
                 if r.status_code == 404:
@@ -100,7 +104,8 @@ class Retriever:
         f = cache_dir / f"emb_{key}.npy"
         if f.exists():
             return np.load(f)
-        E = self._embed(self.docs)
+        # In batches: a few hundred sections in one request times out or is refused.
+        E = np.vstack([self._embed(self.docs[i:i + 50]) for i in range(0, len(self.docs), 50)])
         np.save(f, E)
         return E
 

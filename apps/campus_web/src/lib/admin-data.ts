@@ -8,6 +8,7 @@ import {
 import { fb } from './firebase/client';
 import { fromDoc, type Announcement, type Building, type CampusEvent, type CampusKnowledge, type Club, type Page, type Place, type Post, type Report, type UserProfile } from './data';
 import type { CampusMap } from './navigation';
+import type { KnowledgeDraft } from './knowledge-import';
 import { campusPath, isValidId, type CampusLink } from './deeplinks';
 import { REPORT_STATUS_LABELS, type ReportStatus } from './constants';
 import type { Workflow } from './reports';
@@ -70,7 +71,7 @@ export async function saveAnnouncement(id: string | null, a: { title: string; bo
 export const deleteAnnouncement = (id: string) => deleteDoc(doc(fb().db, `announcements/${id}`));
 
 // Official text knowledge that should be retrievable by the kiosk.
-export const adminListCampusKnowledge = () => all<CampusKnowledge>('campusKnowledge', [orderBy('updatedAt', 'desc'), qLimit(500)]);
+export const adminListCampusKnowledge = () => all<CampusKnowledge>('campusKnowledge', [orderBy('updatedAt', 'desc'), qLimit(2000)]);
 export async function saveCampusKnowledge(id: string | null, value: Omit<CampusKnowledge, 'id' | 'updatedAt' | 'createdBy'>, uid: string, previous?: CampusKnowledge | null) {
   const ref = id ? doc(fb().db, `campusKnowledge/${id}`) : doc(collection(fb().db, 'campusKnowledge'));
   const fields = {
@@ -80,6 +81,29 @@ export async function saveCampusKnowledge(id: string | null, value: Omit<CampusK
   if (previous) await setDoc(ref, fields, { merge: true });
   else await setDoc(ref, { ...fields, createdBy: uid, isSample: false, createdAt: now() });
   return ref.id;
+}
+/** Saves uploaded entries; one whose title matches an `existing` entry updates it. */
+export async function importCampusKnowledge(
+  drafts: KnowledgeDraft[],
+  value: Pick<CampusKnowledge, 'sourceType' | 'status' | 'access'>,
+  uid: string, existing: CampusKnowledge[], onProgress?: (saved: number) => void,
+): Promise<{ created: number; updated: number }> {
+  const byTitle = new Map(existing.map((e) => [e.title.trim().toLowerCase(), e]));
+  let created = 0, updated = 0;
+  // Well under the 500-write limit, and under the 10 MB request limit at 18 KB an entry.
+  for (let i = 0; i < drafts.length; i += 200) {
+    const b = writeBatch(fb().db);
+    for (const d of drafts.slice(i, i + 200)) {
+      const old = byTitle.get(d.title.trim().toLowerCase());
+      const fields = { title: d.title.trim(), body: d.body.trim(), ...value, updatedAt: now(),
+        ...(value.status === 'published' && old?.status !== 'published' ? { publishedAt: now() } : {}) };
+      if (old) { b.set(doc(fb().db, `campusKnowledge/${old.id}`), fields, { merge: true }); updated++; }
+      else { b.set(doc(collection(fb().db, 'campusKnowledge')), { ...fields, createdBy: uid, isSample: false, createdAt: now() }); created++; }
+    }
+    await b.commit();
+    onProgress?.(Math.min(drafts.length, i + 200));
+  }
+  return { created, updated };
 }
 export const deleteCampusKnowledge = (id: string) => deleteDoc(doc(fb().db, `campusKnowledge/${id}`));
 
@@ -99,6 +123,61 @@ export async function savePlace(id: string, p: Omit<Place, 'id'>) {
 }
 export const deleteBuilding = (id: string) => deleteDoc(doc(fb().db, `buildings/${id}`));
 export const deletePlace = (id: string) => deleteDoc(doc(fb().db, `locations/${id}`));
+
+/** Replaces the campus: the new map and buildings go in, everything else is
+    hidden (not deleted), all in one step so visitors never see half of each. */
+export async function replaceCampus(map: CampusMap, buildings: Building[], oldBuildings: Building[], oldPlaces: Place[]) {
+  const keep = new Set(buildings.map((x) => x.id));
+  const hide = [
+    ...oldBuildings.filter((x) => x.published && !keep.has(x.id)).map((x) => `buildings/${x.id}`),
+    ...oldPlaces.filter((x) => x.published && !keep.has(x.buildingId ?? '')).map((x) => `locations/${x.id}`),
+  ];
+  if (hide.length + buildings.length > 480) throw new Error('Too many buildings and rooms to replace in one step. Hide some first.');
+  const b = writeBatch(fb().db);
+  b.set(doc(fb().db, 'campusMap/main'), { ...map, updatedAt: now() });
+  for (const { id, ...rest } of buildings) b.set(doc(fb().db, `buildings/${id}`), { ...rest, updatedAt: now() });
+  for (const path of hide) b.update(doc(fb().db, path), { published: false, updatedAt: now() });
+  await b.commit();
+}
+
+/** Empties the map: every building and path is deleted, and rooms are hidden
+    (they point at buildings that are gone). Its place on the satellite view,
+    size and scale stay, ready to draw on. */
+export async function clearCampus(map: CampusMap | null, buildings: Building[], places: Place[]): Promise<CampusMap | null> {
+  const hide = places.filter((x) => x.published);
+  if (buildings.length + hide.length > 480) throw new Error('Too many buildings and rooms to clear in one step.');
+  const next = map ? { ...map, nodes: [], edges: [], backgroundUrl: null, isSample: false } : null;
+  const b = writeBatch(fb().db);
+  for (const x of buildings) b.delete(doc(fb().db, `buildings/${x.id}`));
+  for (const x of hide) b.update(doc(fb().db, `locations/${x.id}`), { published: false, updatedAt: now() });
+  if (next) b.set(doc(fb().db, 'campusMap/main'), { ...next, updatedAt: now() });
+  await b.commit();
+  return next;
+}
+
+/** Deletes these buildings and their entrance points; paths, other buildings
+    and rooms stay. One step, so directions never lead to a missing building. */
+export async function removeBuildings(ids: string[], map: CampusMap | null, buildings: Building[]) {
+  const wanted = new Set(ids);
+  const found = buildings.filter((x) => wanted.has(x.id));
+  const b = writeBatch(fb().db);
+  for (const x of found) b.delete(doc(fb().db, `buildings/${x.id}`));
+  let next = map;
+  if (map) {
+    // An entrance at the end of a path goes too; one the path runs through stays as a plain point.
+    const joins = (id: string) => map.edges.filter((e) => e.from === id || e.to === id).length;
+    const owned = (n: CampusMap['nodes'][number]) => !!n.buildingId && wanted.has(n.buildingId);
+    const dead = new Set(map.nodes.filter((n) => owned(n) && joins(n.id) <= 1).map((n) => n.id));
+    next = {
+      ...map,
+      nodes: map.nodes.filter((n) => !dead.has(n.id)).map((n) => (owned(n) ? { ...n, buildingId: null, label: 'Path point' } : n)),
+      edges: map.edges.filter((e) => !dead.has(e.from) && !dead.has(e.to)),
+    };
+    b.set(doc(fb().db, 'campusMap/main'), { ...next, updatedAt: now() });
+  }
+  await b.commit();
+  return { removed: found.length, map: next };
+}
 
 export async function saveCampusMap(map: CampusMap) {
   await setDoc(doc(fb().db, 'campusMap/main'), { ...map, updatedAt: now() });

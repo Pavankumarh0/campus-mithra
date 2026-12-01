@@ -77,14 +77,14 @@ variables, Firestore rules, and indexes. Then create a kiosk device key under
 Dashboard > Kiosk and set it in `kiosk/.env` on the kiosk PC. Enable the `clubs`
 action in the kiosk's saved configuration.
 
-## Oxford campus map and location tracking
+## BIET campus map and location tracking
 
 The app and website use the same published Firestore buildings, rooms, and
 walkway graph. Populate and verify these under Dashboard > Directory, Map, and
 Kiosk before enabling live routing. The checked-in seed map is explicitly
-fictional demo map data; it must not be used for real Oxford College directions.
+fictional demo map data; it must not be used for real BIET directions.
 The Google hybrid map component can provide satellite imagery when the Google
-Maps key is configured, but actual Oxford building footprints and walkway
+Maps key is configured, but actual BIET building footprints and walkway
 routes need to be traced and checked against the campus.
 
 After scanning a route QR, the phone route page can ask for location permission

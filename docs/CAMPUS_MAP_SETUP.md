@@ -1,7 +1,7 @@
 # Campus map on Google satellite, with live directions
 
-This sets up the campus map for your college (for example The Oxford College
-of Engineering) on top of Google's satellite imagery, and turns on live
+This sets up the campus map for your college (for example BIET,
+Davanagere) on top of Google's satellite imagery, and turns on live
 turn-by-turn directions for students on the website and in the app.
 
 How it fits together:

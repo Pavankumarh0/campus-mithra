@@ -3,7 +3,8 @@
 import { useMemo, useState } from 'react';
 import { Archive, FileUp, Pencil, Plus, Send, Trash2 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
-import { Badge, Button, EmptyState, ErrorBox, Field, ListSkeleton, Modal, PageHeader, Tabs, type Tone } from '@/components/ui';
+import { KnowledgeUpload } from '@/components/KnowledgeUpload';
+import { Badge, Button, EmptyState, ErrorBox, Field, ListSkeleton, Modal, Notice, PageHeader, Tabs, type Tone } from '@/components/ui';
 import { adminListCampusKnowledge, deleteCampusKnowledge, saveCampusKnowledge } from '@/lib/admin-data';
 import type { CampusKnowledge } from '@/lib/data';
 import { friendlyError } from '@/lib/errors';
@@ -19,6 +20,8 @@ export default function CampusKnowledgeAdmin() {
   const [tab, setTab] = useState<'all' | Status>('all');
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<CampusKnowledge | 'new' | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const shown = useMemo(() => (list.data ?? [])
     .filter((item) => tab === 'all' || item.status === tab)
@@ -36,7 +39,10 @@ export default function CampusKnowledgeAdmin() {
 
   return <div>
     <PageHeader title="Campus knowledge" subtitle="Curated facts, FAQs, policies and procedures used by the kiosk. Only published public entries are searchable."
-      actions={<Button onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Add knowledge</Button>} />
+      actions={<>
+        <Button variant="secondary" disabled={!list.data} onClick={() => { setMsg(null); setUploading(true); }}><FileUp className="h-4 w-4" /> Upload files</Button>
+        <Button onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Add knowledge</Button>
+      </>} />
     <p className="mb-4 rounded-2xl border-2 border-ink/15 bg-white/70 p-4 text-sm text-slate-700">
       Publish verified text only. Kiosk search reads published public entries and refreshes its in-memory index within about a minute. Do not add private student information.
     </p>
@@ -44,6 +50,7 @@ export default function CampusKnowledgeAdmin() {
       <Tabs value={tab} onChange={setTab} tabs={[{ value: 'all', label: 'All' }, { value: 'published', label: 'Published' }, { value: 'draft', label: 'Drafts' }, { value: 'archived', label: 'Archived' }]} />
       <input className="input sm:ml-auto sm:w-64" placeholder="Search knowledge..." value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search campus knowledge" />
     </div>
+    {msg && <div className="mb-4"><Notice tone="green">{msg}</Notice></div>}
     {error && <div className="mb-4"><ErrorBox message={error} /></div>}
     {list.loading ? <ListSkeleton count={3} rows={1} /> : list.error ? <ErrorBox message={list.error} onRetry={list.reload} /> :
       shown.length === 0 ? <EmptyState title="No campus knowledge yet" action={<Button onClick={() => setEditing('new')}>Add an entry</Button>} /> :
@@ -67,6 +74,8 @@ export default function CampusKnowledgeAdmin() {
           </div>
         </li>)}
       </ul>}
+    <KnowledgeUpload open={uploading} uid={profile!.id} existing={list.data ?? []} onClose={() => setUploading(false)}
+      onDone={(m) => { setUploading(false); setMsg(m); list.reload(); }} />
     <Editor value={editing} uid={profile!.id} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); list.reload(); }} />
   </div>;
 }
@@ -113,7 +122,7 @@ function Editor({ value, uid, onClose, onSaved }: { value: CampusKnowledge | 'ne
       </Field>
       {!existing && <Field label="Import a text file" htmlFor="knowledge-file" hint="Markdown and TXT files are imported into this entry; this does not store the original file.">
         <input id="knowledge-file" type="file" accept=".md,.txt,text/markdown,text/plain" className="block w-full text-sm" onChange={(e) => void importText(e.target.files?.[0])} />
-        <span className="mt-2 inline-flex items-center gap-1 text-xs text-slate-600"><FileUp className="h-3.5 w-3.5" /> .md / .txt only; PDF upload is not supported.</span>
+        <span className="mt-2 inline-flex items-center gap-1 text-xs text-slate-600"><FileUp className="h-3.5 w-3.5" /> For several files, PDF or CSV, use Upload files.</span>
       </Field>}
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Source type" htmlFor="knowledge-type"><select id="knowledge-type" className="input" value={f.sourceType} onChange={(e) => setF({ ...f, sourceType: e.target.value as CampusKnowledge['sourceType'] })}>

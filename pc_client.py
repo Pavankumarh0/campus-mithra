@@ -1,12 +1,13 @@
 """Campus Mithra - the PC side of the kiosk.
 
-Connects the ESP32 kiosk to the server. By default the kiosk's own INMP441
-microphone and talk button are the input: hold the button, speak, let go. The
-recording streams over USB, then Sarvam (speech to text) -> Gemma + RAG ->
-edge-tts, and the answer is shown on the TFT and spoken on the MAX98357A.
+Connects the ESP32 kiosk to the server. By default the kiosk's talk button and
+the PC's microphone are the input: hold the button, speak, let go. The recording
+then goes through Sarvam (speech to text) -> Gemma + RAG -> edge-tts, and the
+answer is shown on the TFT and spoken on the MAX98357A.
 
-    python pc_client.py                      kiosk button + mic (COM port auto-detected)
+    python pc_client.py                      kiosk button + PC mic (COM port auto-detected)
     python pc_client.py --esp32 COM9         same, explicit port
+    python pc_client.py --button-mic kiosk   kiosk button + the kiosk's own INMP441
     python pc_client.py --pc-mic             fallback: PC earphone mic + Ctrl+Alt+4
     python pc_client.py --devices            list PC input devices and exit
     python pc_client.py --ask "hostel fees"  one text question, no microphone
@@ -36,6 +37,8 @@ import wave
 from ctypes import wintypes
 from pathlib import Path
 from server.grounding import context_signature
+
+import native_text
 
 import numpy as np
 
@@ -189,14 +192,14 @@ def default_input_index(pa):
         return None
 
 
-def open_input_stream(pa, device_index, device_rate):
+def open_input_stream(pa, device_index, device_rate, callback=None):
     import pyaudio
     last = None
     for rate in dict.fromkeys((TARGET_RATE, device_rate)):
         try:
             return pa.open(format=pyaudio.paInt16, channels=CHANNELS, rate=rate,
                            input=True, input_device_index=device_index,
-                           frames_per_buffer=CHUNK), rate
+                           frames_per_buffer=CHUNK, stream_callback=callback), rate
         except OSError as exc:
             last = exc
     raise RuntimeError(
@@ -321,6 +324,29 @@ def pick_input_device(pa, devices, default_index):
     return chosen
 
 
+def choose_input_device(pa, args):
+    """The PC mic to use: --device / --mic, else the best working one. None = no match."""
+    devices = list_input_devices(pa)
+    if not devices:
+        print("No input devices found.")
+        return None
+    if args.device is None and not args.mic:
+        return pick_input_device(pa, devices, default_input_index(pa))
+    if args.device is not None:
+        device = next((d for d in devices if d["index"] == args.device), None)
+    else:
+        named = [d for d in devices if args.mic.lower() in d["name"].lower()]
+        device = next((d for d in named if d["host_api"] == "MME"), named[0] if named else None)
+    if device is None:
+        wanted = args.device if args.device is not None else args.mic
+        print(f"No matching input device ({wanted}). Try --devices.")
+        return None
+    level = probe_level(pa, device)          # noise floor for end-of-speech detection
+    device["noise_rms"] = level[1] if level else None
+    print(f"Using [{device['index']}] {device['name']}  (idle rms {device['noise_rms'] or 0:.0f})")
+    return device
+
+
 class SpeechEndpointer:
     """Decides when the visitor has finished speaking, from audio level alone.
 
@@ -420,6 +446,80 @@ def record(pa, device, max_seconds, hotkey, esp=None, auto_stop=True, threshold=
     audio = np.frombuffer(b"".join(frames), dtype=np.int16)
     print(f">>> STOPPED ({reason}) - captured {audio.size / rate:.1f}s" + " " * 30)
     return audio, rate, reason
+
+
+class HeldMic:
+    """The PC microphone, recorded only while the kiosk's talk button is held.
+
+    The stream stays open between presses, because opening one takes long enough
+    to lose the first word; audio that arrives while not recording is dropped.
+    """
+
+    TAIL_S = 0.2        # the driver delivers the last word slightly late
+
+    def __init__(self, pa, device):
+        self.pa, self.device = pa, device
+        self.name = device["name"]
+        self._lock = threading.Lock()
+        self._frames, self._recording = [], False
+        self._rms = 0.0
+        # Quiet-room level; bounded so an odd startup probe can't flatten the wave.
+        self._floor = min(400.0, max(30.0, device.get("noise_rms") or 100.0))
+        self._stream, self.rate = None, TARGET_RATE
+        self._open()
+
+    def _on_audio(self, data, frame_count, time_info, status):
+        import pyaudio
+        with self._lock:
+            if self._recording:
+                self._frames.append(data)
+                x = np.frombuffer(data, dtype=np.int16).astype(np.float32)
+                self._rms = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+        return None, pyaudio.paContinue
+
+    def _open(self):
+        self._stream, self.rate = open_input_stream(
+            self.pa, self.device["index"], self.device["rate"], self._on_audio)
+
+    def _alive(self):
+        try:
+            return self._stream is not None and self._stream.is_active()
+        except OSError:
+            return False
+
+    def start(self):
+        if not self._alive():           # e.g. a headset was unplugged
+            self.close()
+            self._open()
+        with self._lock:
+            self._frames, self._recording, self._rms = [], True, 0.0
+
+    def stop(self):
+        """Finish the recording. Returns int16 samples at TARGET_RATE."""
+        time.sleep(self.TAIL_S)
+        with self._lock:
+            self._recording = False
+            data, self._frames = b"".join(self._frames), []
+        audio, rate = resample(np.frombuffer(data, dtype=np.int16), self.rate)
+        if rate != TARGET_RATE:
+            raise RuntimeError(f"the mic runs at {rate} Hz: pip install scipy to convert it")
+        return audio
+
+    def level(self):
+        """How loud the visitor is right now, 0-100, for the kiosk's wave."""
+        return int(max(0, min(100, 70 * math.log10(max(self._rms, 1.0) / self._floor))))
+
+    def cancel(self):
+        with self._lock:
+            self._recording, self._frames = False, []
+
+    def close(self):
+        if self._stream is not None:
+            try:
+                self._stream.close()
+            except OSError:
+                pass
+            self._stream = None
 
 
 def resample(audio, rate):
@@ -569,6 +669,26 @@ class Esp32Link:
         # QR:<url>|<label>; the label is display text, so it cannot carry a "|" or a newline
         label = re.sub(r"[|\r\n]+", " ", label).strip()[:120]
         self._send(f"QR:{url}|{label}" if label else f"QR:{url}")
+    def image(self, kind, pages, rows, timeout=3.0):
+        """Show pages drawn by native_text ("Q" question, "A" answer).
+        False = the kiosk could not (older firmware, no memory): use text."""
+        self.discard_input()
+        data = b"".join(pages)
+        self._send(f"IMG:{kind},{len(pages)},{rows},{len(data)}")
+        sent, deadline = False, time.time() + timeout
+        while time.time() < deadline:
+            line = self._read_line(0.2) or ""
+            if line == "IMG:GO" and not sent:
+                self.ser.write(data)
+                self.ser.flush()
+                sent, deadline = True, time.time() + timeout
+            elif line == "IMG:OK":
+                return True
+            elif line.startswith(("IMG:NO", "ERR:")):
+                print(f"           (kiosk could not show the script: {line})")
+                return False
+        return False
+
     def listening(self, prompt=""): self._send(f"L:{prompt}")
     def status(self, text): self._send(f"S:{text[:30]}")
     def clear(self): self._send("CLR")
@@ -664,7 +784,33 @@ def connect_esp32(port, volume=None):
 # Server
 # --------------------------------------------------------------------------- #
 
-def deliver(result, server, esp=None, play=True, pc_audio=False):
+_http_client = None
+
+
+def http():
+    """One shared connection: setting up a new httpx client takes about 0.3 s,
+    every time, which a visitor waits for several times per question."""
+    global _http_client
+    if _http_client is None:
+        import httpx
+        _http_client = httpx.Client()
+    return _http_client
+
+
+def show_native(esp, kind, question, answer, lang):
+    """Kannada or Hindi text in its own script on the kiosk. False = not shown."""
+    if not native_text.needed(answer if kind == "A" else question):
+        return False
+    try:
+        pages, rows = (native_text.answer_pages(question, answer, lang) if kind == "A"
+                       else native_text.question_page(question, lang))
+        return esp.image(kind, pages, rows)
+    except Exception as exc:            # the Latin-letter text still works
+        print(f"           (native script not shown: {exc})")
+        return False
+
+
+def deliver(result, server, esp=None, play=True, pc_audio=False, question=""):
     """Print the answer, put it on the TFT, and speak it.
 
     With an ESP32 connected the answer is spoken on the kiosk speaker; the PC
@@ -683,7 +829,8 @@ def deliver(result, server, esp=None, play=True, pc_audio=False):
         print("           referred: (nothing in the knowledge base)")
     if esp:
         esp.source(", ".join(sources))     # before the answer, so it draws once
-        esp.answer(result.get("answer_display") or answer)   # the TFT shows Latin letters only
+        if not show_native(esp, "A", question, answer, result.get("language", "en")):
+            esp.answer(result.get("answer_display") or answer)   # the TFT's fonts are Latin only
     if not (play and result.get("audio_id")):
         if esp:
             esp.status("ready")
@@ -692,17 +839,23 @@ def deliver(result, server, esp=None, play=True, pc_audio=False):
         # 16-bit 16 kHz for the MAX98357A (the server's .s16 format)
         pcm = fetch_audio(server, result["audio_id"], "s16")
         if pcm:
+            speaking = None
+            if pc_audio:            # at the same time as the kiosk, not after it
+                speaking = threading.Thread(target=play_pcm, args=(pcm,), daemon=True)
+                speaking.start()
             ok, note = esp.play(pcm, bytes_per_second=32000)
+            if speaking:
+                speaking.join(timeout=len(pcm) / 32000 + 5)
             print(f"           (spoken on the kiosk speaker: {note})" if ok
                   else f"           (kiosk speaker failed: {note})")
-    if pc_audio or not esp:
+    else:
         play_answer(server, result["audio_id"])
 
 
 def fetch_audio(server, audio_id, ext):
     import httpx
     try:
-        r = httpx.get(f"{server}/api/audio/{audio_id}.{ext}", timeout=120)
+        r = http().get(f"{server}/api/audio/{audio_id}.{ext}", timeout=120)
     except httpx.RequestError as exc:
         print(f"           (no audio: {exc})")
         return None
@@ -711,6 +864,23 @@ def fetch_audio(server, audio_id, ext):
         print(f"           (no audio: HTTP {r.status_code} - is the server online for edge-tts?)")
         return None
     return r.content
+
+
+def play_pcm(pcm, rate=16000):
+    """Play 16-bit mono samples on the PC speakers (blocks until done)."""
+    try:
+        import pyaudio
+        pa = pyaudio.PyAudio()
+        try:
+            out = pa.open(format=pyaudio.paInt16, channels=1, rate=rate, output=True)
+            out.write(pcm)
+            time.sleep(out.get_output_latency() + 0.1)
+            out.stop_stream()
+            out.close()
+        finally:
+            pa.terminate()
+    except Exception as exc:
+        print(f"           (PC speakers failed: {exc})")
 
 
 def play_answer(server, audio_id):
@@ -746,11 +916,10 @@ def play_answer(server, audio_id):
 
 
 def ask_text(server, question, session, language="en", style="mixed"):
-    import httpx
     body = {"question": question, "session": session}
     if language != "en":
         body.update(language=language, style=style)   # answered the way it was asked
-    r = httpx.post(f"{server}/api/ask", json=body, timeout=180)
+    r = http().post(f"{server}/api/ask", json=body, timeout=180)
     r.raise_for_status()
     return r.json()
 
@@ -759,9 +928,8 @@ def understand(server, text):
     """A typed question in any kiosk language (Kannada, Hindi, English, or a
     Kanglish/Hinglish mix): its language, English for the campus search and
     Gemma, and a Latin-script copy for the TFT. English as-is if that fails."""
-    import httpx
     try:
-        r = httpx.post(f"{server}/api/understand", json={"text": text}, timeout=30)
+        r = http().post(f"{server}/api/understand", json={"text": text}, timeout=30)
         r.raise_for_status()
         return r.json()
     except Exception:
@@ -770,9 +938,8 @@ def understand(server, text):
 
 def transcribe(server, audio, rate):
     """Speech to text on the server. Returns the /api/transcribe JSON."""
-    import httpx
     files = {"file": ("q.wav", wav_bytes(audio, rate), "audio/wav")}
-    r = httpx.post(f"{server}/api/transcribe", files=files, timeout=120)
+    r = http().post(f"{server}/api/transcribe", files=files, timeout=120)
     r.raise_for_status()
     return r.json()
 
@@ -791,13 +958,14 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
     if lang != "en" or english != question:
         print(f"           ({lang}) {english}")
     if esp:
-        esp.question(q.get("display") or question)   # shown now, while Gemma works
+        if not show_native(esp, "Q", question, "", lang):
+            esp.question(q.get("display") or question)   # shown now, while the answer is prepared
     t0 = time.time()
     result = ask_campus_platform(server, english, lang, style)
     if result is None:
         result = ask_text(server, english, session) if lang == "en" else ask_text(server, english, session, lang, style)
     print(f"           ({time.time() - t0:.1f}s)")
-    deliver(result, server, esp, play, pc_audio)
+    deliver(result, server, esp, play, pc_audio, question)
     if esp and result.get("qr_url"):
         esp.qr(result["qr_url"], result.get("qr_label", ""))
 
@@ -888,12 +1056,11 @@ def ask_campus_platform(server, question, language="en", style="mixed"):
         if not context and wants_notices:
             context.extend(_campus_context("announcements", api.announcements(100), question))
         context = context[:30]
-        import httpx
         payload = {"question": question, "session": "kiosk", "campus_context": context}
         signature = context_signature(payload, key)
         # The reply language is not part of the signed evidence.
         body = {**payload, "language": language, "style": style} if language != "en" else payload
-        response = httpx.post(
+        response = http().post(
             f"{server}/api/ask", json=body,
             headers={"X-Campus-Context-Signature": signature}, timeout=180)
         response.raise_for_status()
@@ -972,7 +1139,8 @@ def condition_kiosk_audio(pcm):
     Returns (int16 samples, stats dict).
     """
     x = pcm.astype(np.float32)
-    x -= x.mean()
+    if x.size:
+        x -= x.mean()
     peak = float(np.percentile(np.abs(x), 99.9)) if x.size else 0.0
     rms = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
     gain = min(20.0, (0.7 * 32767) / peak) if peak > 0 else 1.0
@@ -989,13 +1157,21 @@ def save_wav(path, samples, rate):
         w.writeframes(samples.astype("<i2").tobytes())
 
 
-def answer_kiosk_recording(server, esp, raw, kiosk_bytes, kiosk_ms, args):
-    """One finished button press: recording -> Sarvam -> Gemma -> TFT + speaker."""
-    pcm = np.frombuffer(bytes(raw[: len(raw) // 2 * 2]), dtype="<i2")
-    secs = pcm.size / KIOSK_MIC_RATE
-    lost = kiosk_bytes - len(raw)
-    print(f"  recorded {secs:.1f}s ({len(raw):,} bytes"
-          + (f", {lost:,} lost on the link!" if lost else "") + f"; button held {kiosk_ms} ms)")
+def answer_kiosk_recording(server, esp, raw, kiosk_bytes, kiosk_ms, args, pc_audio=None):
+    """One finished button press: recording -> Sarvam -> Gemma -> TFT + speaker.
+
+    pc_audio: what the PC mic heard (int16, 16 kHz); None = use the kiosk's own
+    recording in `raw`.
+    """
+    if pc_audio is not None:
+        pcm = pc_audio
+        print(f"  recorded {pcm.size / KIOSK_MIC_RATE:.1f}s on the PC mic; button held {kiosk_ms} ms")
+    else:
+        pcm = np.frombuffer(bytes(raw[: len(raw) // 2 * 2]), dtype="<i2")
+        secs = pcm.size / KIOSK_MIC_RATE
+        lost = kiosk_bytes - len(raw)
+        print(f"  recorded {secs:.1f}s ({len(raw):,} bytes"
+              + (f", {lost:,} lost on the link!" if lost else "") + f"; button held {kiosk_ms} ms)")
 
     audio, st = condition_kiosk_audio(pcm)
     save_wav(ROOT / "server" / "debug" / "last_kiosk_mic.wav", audio, KIOSK_MIC_RATE)
@@ -1003,7 +1179,9 @@ def answer_kiosk_recording(server, esp, raw, kiosk_bytes, kiosk_ms, args):
           "  (server/debug/last_kiosk_mic.wav)")
 
     if st["peak"] < 60:
-        print("  That recording is silent - is the INMP441 wired and powered?")
+        print("  That recording is silent - "
+              + ("is the PC mic muted, or blocked in Windows privacy settings?"
+                 if pc_audio is not None else "is the INMP441 wired and powered?"))
         esp.status("no sound")
         esp.answer("I couldn't hear anything. Hold the button and speak close to the microphone.")
         return
@@ -1037,18 +1215,21 @@ def rfid_attendance():
     return forwarder, reason
 
 
-def run_button_mode(server, esp, args):
+def run_button_mode(server, esp, args, mic=None):
     """Wait for the kiosk's talk button and answer each recording.
 
     The ESP32 streams its INMP441 audio while the button is held ("REC:START",
-    then "MIC:" packets, then "REC:END" on release). Each finished recording is
+    then "MIC:" packets, then "REC:END" on release). With `mic` (a HeldMic) the
+    PC microphone is recorded between those two lines instead, and the kiosk's
+    packets only show that the link is alive. Each finished recording is
     answered, then "IDLE" tells the kiosk it may accept the next press.
     """
+    print(f"Microphone: {'PC - ' + mic.name if mic else 'kiosk INMP441'}")
     print("\nReady. Hold the button on the kiosk, ask your question, then let go.  Ctrl+C to quit.")
     attendance, attendance_off = rfid_attendance()
     esp.status("ready")
     esp.heartbeat()
-    rec, rec_last, last_hb = None, 0.0, time.time()
+    rec, rec_last, last_hb, last_wave = None, 0.0, time.time(), 0.0
     try:
         while True:
             # Heartbeats tell the kiosk the PC app is there; it refuses presses
@@ -1067,6 +1248,8 @@ def run_button_mode(server, esp, args):
                 if rec is not None and time.time() - rec_last > 3.0:
                     print("\n  The recording stopped arriving mid-way - USB link problem?")
                     rec = None
+                    if mic:
+                        mic.cancel()
                     esp.status("link error")
                     esp.idle()
                 continue
@@ -1076,6 +1259,10 @@ def run_button_mode(server, esp, args):
                 if rec is not None:
                     rec += payload
                     rec_last = time.time()
+                    # The kiosk draws the PC mic's level as a wave.
+                    if mic and rec_last - last_wave > 0.07:
+                        esp.level(mic.level())
+                        last_wave = rec_last
                 continue
             if kind != "line":
                 continue
@@ -1083,6 +1270,11 @@ def run_button_mode(server, esp, args):
 
             if line == "REC:START":
                 rec, rec_last = bytearray(), time.time()
+                if mic:
+                    try:
+                        mic.start()
+                    except Exception as exc:        # the release then finds no audio
+                        print(f"  PC mic: {exc}")
                 print("\n>>> LISTENING (button held)")
             elif line.startswith("REC:END"):
                 parts = line.split()
@@ -1090,7 +1282,8 @@ def run_button_mode(server, esp, args):
                 kiosk_ms = int(parts[2]) if len(parts) > 2 else 0
                 print(">>> released")
                 try:
-                    answer_kiosk_recording(server, esp, rec or bytearray(), kiosk_bytes, kiosk_ms, args)
+                    answer_kiosk_recording(server, esp, rec or bytearray(), kiosk_bytes, kiosk_ms,
+                                           args, mic.stop() if mic else None)
                 except Exception as exc:
                     print(f"  Failed: {exc}")
                     esp.status("server error")
@@ -1102,6 +1295,8 @@ def run_button_mode(server, esp, args):
             elif line.startswith("REC:CANCEL"):
                 print(f"  (recording discarded: {line[11:] or 'too short'} - hold the button while you speak)")
                 rec = None
+                if mic:
+                    mic.cancel()
             elif line.startswith("RFID:"):
                 # A card tap from the UNO Q reader (docs/RFID_PROTOCOL.md).
                 if attendance is None:
@@ -1119,9 +1314,8 @@ def run_button_mode(server, esp, args):
 
 
 def check_server(server):
-    import httpx
     try:
-        r = httpx.get(f"{server}/api/health", timeout=15)
+        r = http().get(f"{server}/api/health", timeout=15)
         r.raise_for_status()
         h = r.json()
     except Exception as exc:
@@ -1162,7 +1356,10 @@ def main(argv=None):
                     help="also play the answer on the PC speakers when an ESP32 is connected")
     ap.add_argument("--pc-mic", action="store_true",
                     help="use the PC (earphone) microphone and the hotkey instead of the "
-                         "kiosk's INMP441 and talk button")
+                         "kiosk's talk button")
+    ap.add_argument("--button-mic", choices=("pc", "kiosk"), default="pc",
+                    help="which mic the kiosk's talk button records: the PC's (default) or "
+                         "the kiosk's INMP441")
     ap.add_argument("--session", default="pc")
     args = ap.parse_args(argv)
 
@@ -1180,16 +1377,33 @@ def main(argv=None):
                 esp.close()
         return 0
 
-    # Default: the kiosk's own microphone and talk button. The PC microphone and
-    # hotkey below remain as a fallback (--pc-mic, or when no kiosk is attached).
+    # Default: the kiosk's talk button, recording the PC microphone (--button-mic).
+    # The hotkey below remains as a fallback (--pc-mic, or no kiosk attached).
     if not args.pc_mic and not args.devices:
         if check_server(args.server) is None:
             return 1
         esp = connect_esp32(args.esp32, args.volume)
         if esp:
+            pa = mic = None
             try:
-                run_button_mode(args.server, esp, args)
+                if args.button_mic == "pc":
+                    try:
+                        import pyaudio
+                        pa = pyaudio.PyAudio()
+                        device = choose_input_device(pa, args)
+                        if device is None:
+                            return 1
+                        mic = HeldMic(pa, device)
+                    except (ImportError, RuntimeError, OSError) as exc:
+                        print(f"  The PC microphone cannot be used: {exc}\n"
+                              "  (or use the kiosk's own mic: --button-mic kiosk)")
+                        return 1
+                run_button_mode(args.server, esp, args, mic)
             finally:
+                if mic:
+                    mic.close()
+                if pa:
+                    pa.terminate()
                 esp.clear()
                 esp.close()
             return 0
@@ -1220,20 +1434,9 @@ def main(argv=None):
         if check_server(args.server) is None:
             return 1
 
-        if args.device is not None or args.mic:
-            if args.device is not None:
-                device = next((d for d in devices if d["index"] == args.device), None)
-            else:
-                named = [d for d in devices if args.mic.lower() in d["name"].lower()]
-                device = next((d for d in named if d["host_api"] == "MME"), named[0] if named else None)
-            if device is None:
-                print(f"No matching input device ({args.device or args.mic}). Try --devices.")
-                return 1
-            level = probe_level(pa, device)          # noise floor for end-of-speech detection
-            device["noise_rms"] = level[1] if level else None
-            print(f"Using [{device['index']}] {device['name']}  (idle rms {device['noise_rms'] or 0:.0f})")
-        else:
-            device = pick_input_device(pa, devices, default_index)
+        device = choose_input_device(pa, args)
+        if device is None:
+            return 1
 
         esp = connect_esp32(args.esp32, args.volume)
 

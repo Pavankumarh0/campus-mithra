@@ -1,4 +1,5 @@
 """Conservative, dependency-free evidence checks used by the Gemma answer path."""
+import difflib
 import hashlib
 import hmac
 import json
@@ -8,7 +9,7 @@ GROUNDING_STOP = set("""
 a an and are as at be been being but by can could did do does for from had has have
 he her here hers him his how i in into is it its me my of on or our she should that
 the their them there these they this those to us was we were what when where which
-who why will with would you your according current information record records source sources
+who why will with would yes no you your according current information record records source sources
 """.split())
 HOURS_RANGE = re.compile(
     r"\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:-|to|until)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b",
@@ -43,14 +44,69 @@ def has_conflicting_hours(hits: list[dict]) -> bool:
     return False
 
 
+# What a fee can be for. Branches may be covered by an "all branches" row; the
+# others (hostel, MBA, AI & Data Science, ...) need a line that names them.
+BRANCH_WORDS = {"mechanical", "civil", "computer", "information", "electronics", "communication", "electrical",
+                "biotechnology", "textile", "chemical", "business", "design", "machine", "learning", "cse", "ise", "ece", "eee"}
+FEE_WORDS = BRANCH_WORDS | {"hostel", "mess", "mba", "mca", "mtech", "barch", "architecture", "data", "bus", "transport",
+                            "canteen", "scholarship", "exam", "examination", "revaluation", "library", "parking", "phd"}
+AMOUNT = re.compile(r"(?:rs\.?|inr|\u20b9)\s*([\d,]*\d)", re.I)
+
+
+def _subject_words(text: str) -> set[str]:
+    text = re.sub(r"\bm\.?\s?tech\b", "mtech", text.lower())
+    text = re.sub(r"\bb\.?\s?arch\b", "barch", text)
+    text = re.sub(r"\bai\s*(?:&|and)\s*ds\b", "data", text)
+    words = set(re.findall(r"[a-z]+", text))
+    return (words | {w[:-1] for w in words if w.endswith("s")}) & FEE_WORDS
+
+
+def amounts_match_subject(question: str, answer: str, hits: list[dict]) -> bool:
+    """False when a money answer is about something else than the question: a
+    small model asked for the hostel fee may read out a tuition fee, which is in
+    the sources and so passes grounded_sources()."""
+    amounts = {a.replace(",", "") for a in AMOUNT.findall(answer)}
+    asked = _subject_words(question)
+    if not amounts or not asked:
+        return True
+    found: set[str] = set()
+    for hit in hits:
+        for line in hit["text"].splitlines():
+            if amounts & {a.replace(",", "") for a in AMOUNT.findall(line)}:
+                found |= _subject_words(line)
+                if "all b.e. branches" in line.lower():
+                    found |= BRANCH_WORDS
+    return asked <= found
+
+
+def _plain(text: str) -> str:
+    """Lower case, with 4,220 and 4220 alike."""
+    return re.sub(r"(?<=\d),(?=\d)", "", text.lower())
+
+
+def correct_names(answer: str, hits: list[dict]) -> str:
+    """Restore names a small model misspells ("Manendra" -> "Manavendra"): a
+    capitalised word that is in no record, but is close to exactly one that is."""
+    known = {w for h in hits for w in re.findall(r"\b[A-Z][a-z]{4,}\b", f"{h['title']} {h['text']}")}
+    lower = {w.lower() for h in hits for w in re.findall(r"[A-Za-z]+", f"{h['title']} {h['text']}")}
+
+    def fix(m: re.Match) -> str:
+        w = m.group(0)
+        if w.lower() in lower:
+            return w
+        close = difflib.get_close_matches(w, known, n=2, cutoff=0.84)
+        return close[0] if len(close) == 1 else w
+    return re.sub(r"\b[A-Z][a-z]{4,}\b", fix, answer)
+
+
 def grounded_sources(answer: str, hits: list[dict]) -> list[str] | None:
     """Require evidence for each answer sentence and exact support for numeric claims."""
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", answer) if s.strip()]
-    evidences = [set(re.findall(r"[a-z0-9]+", f"{h['title']} {h['text']}".lower())) for h in hits]
+    evidences = [set(re.findall(r"[a-z0-9]+", _plain(f"{h['title']} {h['text']}"))) for h in hits]
     used: list[str] = []
     saw_claim = False
     for sentence in sentences:
-        words = re.findall(r"[a-z0-9]+", sentence.lower())
+        words = re.findall(r"[a-z0-9]+", _plain(sentence))
         # Single digits count: "a 9 minute walk" must not pass for "2 minutes".
         claim = [w for w in words if w not in GROUNDING_STOP and (len(w) > 1 or w.isdigit())]
         if not claim:

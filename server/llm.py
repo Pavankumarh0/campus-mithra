@@ -1,4 +1,4 @@
-"""Gemma access: local Ollama or Gemma via the Gemini API. Gemma has no system role, so rules live in the prompt."""
+"""The answering model: a local one in Ollama (Qwen), or Gemma via the Gemini API. Gemma has no system role, so rules live in the prompt."""
 import asyncio
 import logging
 import os
@@ -7,6 +7,9 @@ import re
 import httpx
 
 log = logging.getLogger("llm")
+
+# Built once: reading the certificate store takes about 0.3 s per client.
+SSL_CTX = httpx.create_ssl_context()
 
 PROMPT = """You are Campus Mithra, the friendly voice assistant at {college} ({short}). You talk to students and parents visiting the campus.
 
@@ -30,6 +33,7 @@ QUESTION: {question}
 ANSWER:"""
 
 _SOURCES_LINE = re.compile(r"^\s*\**\s*SOURCES?\s*\**\s*:\s*(.*)$", re.I | re.M)
+_SOURCES_INLINE = re.compile(r"\s\(?\**(?i:SOURCES?)\**\s*:[^\n]*\.md\b[^\n]*|\sSOURCES\s*:[\s\S]*$")
 _MD_NAME = re.compile(r"[\w\-]+\.md", re.I)
 
 
@@ -43,7 +47,12 @@ def split_sources(raw: str) -> tuple[str, list[str]]:
         for name in _MD_NAME.findall(m.group(1)):
             if name not in names:
                 names.append(name)
-    return _SOURCES_LINE.sub("", raw).strip(), names
+    # Small models may put it on the answer's own line; left in, its file numbers
+    # would fail the grounding check and a good answer would be thrown away.
+    inline = _SOURCES_INLINE.search(_SOURCES_LINE.sub("", raw))
+    if inline:
+        names += [n for n in _MD_NAME.findall(inline.group(0)) if n not in names]
+    return _SOURCES_INLINE.sub("", _SOURCES_LINE.sub("", raw)).strip(), names
 
 
 def _answer_text(data: dict) -> str:
@@ -108,7 +117,7 @@ async def _generate_gemini(prompt: str) -> str:
     plan = [primary, primary] + ([fallback] if fallback and fallback != primary else [])
 
     errors = []
-    async with httpx.AsyncClient(timeout=float(os.getenv("LLM_TIMEOUT", "60"))) as c:
+    async with httpx.AsyncClient(timeout=float(os.getenv("LLM_TIMEOUT", "60")), verify=SSL_CTX) as c:
         for attempt, model in enumerate(plan):
             try:
                 return await _gemini_once(c, model, prompt, thinking)
@@ -123,10 +132,51 @@ async def _generate_gemini(prompt: str) -> str:
 async def generate(prompt: str) -> str:
     if os.getenv("LLM_BACKEND", "ollama").lower() == "gemini":
         return await _generate_gemini(prompt)
-    async with httpx.AsyncClient(timeout=120) as c:
+    return await _generate_ollama(prompt)
+
+
+def ollama_model() -> str:
+    return os.getenv("OLLAMA_MODEL", "").strip() or os.getenv("GEMMA_MODEL", "").strip() or "qwen2.5:3b"
+
+
+async def _generate_ollama(prompt: str, num_predict: int = 240) -> str:
+    async with httpx.AsyncClient(timeout=120, verify=SSL_CTX) as c:
         r = await c.post(
             os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/") + "/api/generate",
-            json={"model": os.getenv("GEMMA_MODEL", "gemma3:4b"), "prompt": prompt, "stream": False,
-                  "options": {"temperature": 0.1, "num_predict": 240}})
+            json={"model": ollama_model(), "prompt": prompt, "stream": False,
+                  # Keep it loaded between visitors; loading again takes seconds.
+                  "keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "60m"),
+                  # Must hold the whole prompt: Ollama silently drops what does not fit.
+                  "options": {"temperature": 0, "num_predict": num_predict,
+                              "num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "8192"))}})
         r.raise_for_status()
-        return r.json()["response"].strip()
+        d = r.json()
+        log.info("%s: %d prompt tokens, %d answer tokens, %.1fs", ollama_model(),
+                 d.get("prompt_eval_count", 0), d.get("eval_count", 0), d.get("total_duration", 0) / 1e9)
+        return d["response"].strip()
+
+
+def fit_context(hits: list[dict]) -> list[dict]:
+    """The leading hits that fit the local model's window (about 20,000 characters
+    at 8192 tokens). Ollama drops the start of a longer prompt - the rules."""
+    if os.getenv("LLM_BACKEND", "ollama").lower() == "gemini":
+        return hits
+    room = int(os.getenv("OLLAMA_NUM_CTX", "8192")) * 5 // 2
+    kept = []
+    for h in hits:
+        room -= len(h["title"]) + len(h["text"]) + len(h["source"]) + 8
+        if room < 0 and kept:
+            log.info("context trimmed to %d of %d records", len(kept), len(hits))
+            break
+        kept.append(h)
+    return kept
+
+
+async def warmup() -> None:
+    """Load the local model at startup, so the first visitor does not wait for it."""
+    if os.getenv("LLM_BACKEND", "ollama").lower() == "gemini":
+        return
+    try:
+        await _generate_ollama("Reply with OK.", num_predict=2)
+    except Exception as e:
+        log.warning("could not load %s in Ollama (is it running?): %s", ollama_model(), e)

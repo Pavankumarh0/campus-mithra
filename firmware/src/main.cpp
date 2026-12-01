@@ -28,8 +28,14 @@
  *   R:<files>     knowledge-base file(s) the answer came from; send before A:
  *   A:<text>      the answer, shown in the bottom panel (paged if long)
  *   S:<text>      one-line status in the title bar
+ *   IMG:<Q|A>,<pages>,<rows>,<bytes>   Kannada/Hindi text drawn by the PC
+ *                 (native_text.py): IMG_W x IMG_H, 2 bits a pixel, sent after
+ *                 IMG:GO comes back. Q: the question; <rows> is where the
+ *                 waiting dots go. A: the answer's pages; the top <rows> of
+ *                 each are the question. IMG:OK when shown, IMG:NO if refused.
  *   L:[prompt]    PC-mic fallback: show "Listening... speak now"
- *   M:<0-100>     PC-mic fallback: live microphone level
+ *   M:<0-100>     live PC microphone level, drawn as the wave while listening;
+ *                 during a recording it replaces the kiosk mic's own level
  *   AUD:<bytes>   spoken answer follows: <bytes> of signed 16-bit little-endian
  *                 mono PCM at PLAY_RATE, sent ONLY as the ESP32 grants credit
  *   VOL:<0-100>   speaker volume
@@ -71,6 +77,7 @@
 #include <qrcode.h>
 #include <driver/i2s.h>
 #include <driver/gpio.h>
+#include <soc/gpio_sig_map.h>
 #include <math.h>
 #include "config.h"
 #include "rfid_receiver.h"
@@ -281,18 +288,21 @@ static void drawQr(const char *url, const char *label) {
 // Title bar
 // ---------------------------------------------------------------------------
 
-static const int16_t BAR_H = 20;
+static const int16_t BAR_H = 36;             // two lines: the college in full, then city and status
 
 static void drawTitleBar(const char *status) {
   if (qrShown) return;                          // the QR uses the whole screen
   tft.fillRect(0, 0, SCREEN_W, BAR_H, COL_CARD);
-  tft.fillCircle(10, BAR_H / 2, 4, COL_SUN);
-  tft.setTextDatum(ML_DATUM);
+  const char *name = "Bapuji Institute of Engineering and Technology";
+  tft.setTextDatum(MC_DATUM);
   tft.setTextColor(COL_TEXT, COL_CARD);
-  tft.drawString("Oxford College", 20, BAR_H / 2 + 1, 2);
+  tft.drawString(name, SCREEN_W / 2, 10, tft.textWidth(name, 2) <= SCREEN_W - 4 ? 2 : 1);
+  tft.fillCircle(10, 27, 4, COL_SUN);
+  tft.setTextDatum(ML_DATUM);
+  tft.drawString("Davanagere", 20, 27, 2);
   tft.setTextDatum(MR_DATUM);
   tft.setTextColor(COL_DIM, COL_CARD);
-  tft.drawString(status, SCREEN_W - 6, BAR_H / 2 + 1, 2);
+  tft.drawString(status, SCREEN_W - 6, 27, 2);
 }
 
 
@@ -310,10 +320,10 @@ static uint32_t moodSinceMs = 0;
 
 // Geometry (left third of the screen).
 static const int16_t FACE_CX = 64;
-static const int16_t HEAD_X = 10, HEAD_Y = 66, HEAD_W = 108, HEAD_H = 96, HEAD_R = 26;
-static const int16_t PLATE_X = 19, PLATE_Y = 77, PLATE_W = 90, PLATE_H = 74, PLATE_R = 20;
-static const int16_t EYE_L = 44, EYE_R = 84, EYE_Y = 104, EYE_RAD = 12;
-static const int16_t MOUTH_Y = 132;
+static const int16_t HEAD_X = 10, HEAD_Y = 76, HEAD_W = 108, HEAD_H = 96, HEAD_R = 26;
+static const int16_t PLATE_X = 19, PLATE_Y = 87, PLATE_W = 90, PLATE_H = 74, PLATE_R = 20;
+static const int16_t EYE_L = 44, EYE_R = 84, EYE_Y = 114, EYE_RAD = 12;
+static const int16_t MOUTH_Y = 142;
 
 static int8_t gazeX = 0, gazeY = 0;
 static bool eyesClosed = false;
@@ -561,6 +571,40 @@ static int    pageCount = 0;
 static int    pageShown = -1;
 static int16_t answerTop = IN_TOP;
 
+// --- Kannada/Hindi pages drawn by the PC (the fonts here are ASCII only) ---
+static const int16_t IMG_W = 160, IMG_H = 164;                // native_text.py W, H
+static const size_t IMG_BYTES = (size_t)IMG_W * IMG_H / 4;
+static uint8_t *imgPage[MAX_PAGES] = {};
+static int imgCount = 0;
+static int16_t imgRows = 0;                                   // question rows on each page
+
+static void clearImages() {
+  for (int i = 0; i < MAX_PAGES; i++) { free(imgPage[i]); imgPage[i] = nullptr; }
+  imgCount = 0;
+}
+
+static uint16_t blend565(uint16_t fg, uint16_t bg, int a) {   // a: 0..3
+  const int r = ((fg >> 11) * a + (bg >> 11) * (3 - a)) / 3;
+  const int g = (((fg >> 5) & 63) * a + ((bg >> 5) & 63) * (3 - a)) / 3;
+  const int b = ((fg & 31) * a + (bg & 31) * (3 - a)) / 3;
+  return (uint16_t)(r << 11 | g << 5 | b);
+}
+
+static void drawImage(const uint8_t *px, int16_t questionRows) {
+  static uint16_t row[IMG_W];
+  const bool swap = tft.getSwapBytes();
+  tft.setSwapBytes(true);
+  for (int16_t y = 0; y < IMG_H; y++) {
+    const uint16_t ink = y < questionRows ? COL_MINT_D : COL_INK;
+    uint16_t shade[4];
+    for (int a = 0; a < 4; a++) shade[a] = blend565(ink, COL_BUBBLE, a);
+    for (int16_t x = 0; x < IMG_W; x++) row[x] = shade[(px[x >> 2] >> (6 - 2 * (x & 3))) & 3];
+    px += IMG_W / 4;
+    tft.pushImage(IN_X, IN_TOP + y, IMG_W, 1, row);
+  }
+  tft.setSwapBytes(swap);
+}
+
 /* Draws the question strip at the top of the bubble; returns the y below it. */
 static int16_t drawQuestionStrip() {
   if (!questionText[0]) return IN_TOP + 2;
@@ -580,9 +624,13 @@ static int16_t drawQuestionStrip() {
 static void drawAnswerPage(int page) {
   if (page < 0 || page >= pageCount) return;
   drawBubble();
-  answerTop = drawQuestionStrip();
-  wrapPass(answerText, pageStart[page], 2, IN_W, linesFor(2, FOOT_Y - answerTop - 2),
-           true, IN_X, answerTop, COL_INK, COL_BUBBLE);
+  if (imgCount) {
+    drawImage(imgPage[page], imgRows);
+  } else {
+    answerTop = drawQuestionStrip();
+    wrapPass(answerText, pageStart[page], 2, IN_W, linesFor(2, FOOT_Y - answerTop - 2),
+             true, IN_X, answerTop, COL_INK, COL_BUBBLE);
+  }
   // footer: where it came from, and which page
   tft.setTextDatum(BL_DATUM);
   tft.setTextColor(COL_MUTE, COL_BUBBLE);
@@ -620,7 +668,59 @@ static void drawThinkingBubble() {
   drawThinkDots();
 }
 
+/* IMG: command - see the protocol at the top. Reads the pages that follow. */
+static void receiveImages(const char *args) {
+  char kind = 0;
+  int pages = 0, rows = 0;
+  unsigned long bytes = 0;
+  if (sscanf(args, "%c,%d,%d,%lu", &kind, &pages, &rows, &bytes) != 4 || (kind != 'Q' && kind != 'A') ||
+      pages < 1 || pages > (kind == 'Q' ? 1 : MAX_PAGES) || rows < 0 || rows > IMG_H || bytes != pages * IMG_BYTES) {
+    Serial.println(F("IMG:NO bad header"));
+    return;
+  }
+  clearImages();
+  for (int i = 0; i < pages; i++) {
+    imgPage[i] = (uint8_t *)malloc(IMG_BYTES);
+    if (!imgPage[i]) { clearImages(); Serial.println(F("IMG:NO memory")); return; }
+  }
+  Serial.println(F("IMG:GO"));
+  uint32_t last = millis();
+  for (int i = 0; i < pages; i++) {
+    size_t got = 0;
+    while (got < IMG_BYTES) {
+      const size_t avail = Serial.available();
+      if (avail) {
+        got += Serial.read(imgPage[i] + got, avail < IMG_BYTES - got ? avail : IMG_BYTES - got);
+        last = millis();
+      } else if (millis() - last > 1500) {
+        clearImages();
+        Serial.println(F("IMG:NO timeout"));
+        return;
+      } else {
+        delay(1);
+      }
+    }
+  }
+  questionText[0] = '\0';
+  if (kind == 'Q') {
+    answerSource[0] = '\0';
+    pageCount = 0;
+    drawBubble();
+    drawImage(imgPage[0], 0);
+    clearImages();
+    thinkX = IN_X + 6;
+    thinkY = IN_TOP + rows;
+    drawThinkDots();
+  } else {
+    imgRows = (int16_t)rows;
+    imgCount = pageCount = pages;
+    drawAnswerPage(0);
+  }
+  Serial.println(F("IMG:OK"));
+}
+
 static void showQuestion(const char *text) {
+  clearImages();
   bool dropped = false;
   sanitiseAscii(text, questionText, sizeof(questionText), &dropped);
   drawThinkingBubble();
@@ -632,6 +732,7 @@ static void showQuestion(const char *text) {
  * turn their pages automatically while they are spoken.
  */
 static void showAnswer(const char *text) {
+  clearImages();
   bool dropped = false;
   sanitiseAscii(text, answerText, sizeof(answerText), &dropped);
   const size_t len = strlen(answerText);
@@ -666,6 +767,7 @@ static void drawOfflineBubble() {
 }
 
 static void drawIdleScreen() {
+  clearImages();
   qrShown = false;
   tft.fillScreen(COL_BG);
   drawTitleBar("ready");
@@ -682,32 +784,38 @@ static void drawIdleScreen() {
 // Listening: Mithra's attentive face and a live voice meter in the bubble
 // ---------------------------------------------------------------------------
 
-static const int METER_BARS = 15;
+static const int METER_BARS = 25;
+static const int16_t METER_H = 44;
 static uint8_t meterHist[METER_BARS];
 
 static void drawListening(const char *prompt) {
+  clearImages();
   questionText[0] = '\0';
   answerSource[0] = '\0';
   pageCount = 0;
   setMood(MOOD_LISTEN);
   bubbleMessage(prompt, "I'm all ears - let go of the button when you're done.");
   memset(meterHist, 0, sizeof(meterHist));
+  tft.fillRect(IN_X, IN_BOTTOM - 4 - METER_H, IN_W, METER_H + 1, COL_BUBBLE);
   drawTitleBar("LISTENING");
 }
 
-/* The voice meter: a row of bars along the bottom of the bubble that scrolls
-   as the visitor speaks. lvl is 0-100. */
+/* The voice wave: bars growing up and down from a centre line along the bottom
+   of the bubble, scrolling as the visitor speaks. lvl is 0-100. Only the bars
+   and the gaps above and below them are drawn, so nothing flickers. */
 static void drawLevel(int lvl) {
   lvl = lvl < 0 ? 0 : lvl > 100 ? 100 : lvl;
   memmove(meterHist, meterHist + 1, METER_BARS - 1);
   meterHist[METER_BARS - 1] = (uint8_t)lvl;
-  const int16_t h = 44, bottom = IN_BOTTOM - 4;
-  const int16_t barW = (IN_W - (METER_BARS - 1) * 3) / METER_BARS;
-  tft.fillRect(IN_X, bottom - h, IN_W, h + 1, COL_BUBBLE);
+  const int16_t top = IN_BOTTOM - 4 - METER_H;
+  const int16_t barW = (IN_W - (METER_BARS - 1) * 2) / METER_BARS;
   for (int i = 0; i < METER_BARS; i++) {
-    const int16_t bh = 3 + (int16_t)((h - 3) * meterHist[i] / 100);
-    const int16_t x = IN_X + i * (barW + 3);
-    tft.fillRoundRect(x, bottom - bh, barW, bh, 2, meterHist[i] > 15 ? COL_SAFF : COL_TEAL);
+    const int16_t bh = 4 + (int16_t)((METER_H - 4) * meterHist[i] / 100);
+    const int16_t x = IN_X + i * (barW + 2);
+    const int16_t gap = (METER_H - bh) / 2;
+    if (gap > 0) tft.fillRect(x, top, barW, gap, COL_BUBBLE);
+    tft.fillRect(x, top + gap, barW, bh, meterHist[i] > 15 ? COL_SAFF : COL_TEAL);
+    tft.fillRect(x, top + gap + bh, barW, METER_H - gap - bh, COL_BUBBLE);
   }
 }
 // ---------------------------------------------------------------------------
@@ -746,6 +854,11 @@ static bool ampBegin() {
   p.data_in_num = I2S_PIN_NO_CHANGE;
   e = i2s_set_pin(AMP_PORT, &p);
   if (e != ESP_OK) { Serial.printf("ERR:speaker I2S pins failed (%d)\n", (int)e); return false; }
+#if AMP_DIN_ALT >= 0
+  static_assert(AMP_PORT == I2S_NUM_1, "AMP_DIN_ALT copies I2S1's data signal");
+  pinMode(AMP_DIN_ALT, OUTPUT);
+  gpio_matrix_out(AMP_DIN_ALT, I2S1O_DATA_OUT23_IDX, false, false);
+#endif
   i2s_zero_dma_buffer(AMP_PORT);
   return true;
 }
@@ -1036,6 +1149,7 @@ static int detectMicSlot() {
 static uint32_t recStartMs = 0, recBytes = 0, recLimitMs = REC_MAX_MS;
 static uint32_t busySinceMs = 0, lastLevelMs = 0;
 static bool recFromButton = false;
+static bool recPcLevel = false;      // the PC is sending its own mic's level (M:)
 static double levelSq = 0;
 static uint32_t levelN = 0;
 
@@ -1047,6 +1161,7 @@ static void startRecording(bool fromButton, uint32_t limitMs) {
   micFlush();                      // drop audio captured before the press
   dcX = dcY = 0.0f;
   recBytes = 0;
+  recPcLevel = false;
   levelSq = 0;
   levelN = 0;
   lastLevelMs = millis();
@@ -1084,7 +1199,7 @@ static void pumpMic() {
     const double rms = sqrt(levelSq / levelN);
     // Reference ~ an ordinary room: measured idle level on this mic is ~120 (int16,
     // after MIC_GAIN_BITS), which reads ~25%; normal speech fills most of the bar.
-    drawLevel((int)(50.0 * log10((rms > 1 ? rms : 1) / 40.0)));
+    if (!recPcLevel) drawLevel((int)(50.0 * log10((rms > 1 ? rms : 1) / 40.0)));
     levelSq = 0;
     levelN = 0;
     lastLevelMs = millis();
@@ -1177,6 +1292,12 @@ static void handleLine(char *line) {
     Serial.println(F("[esp] cleared"));
     return;
   }
+  if (strncmp(line, "IMG:", 4) == 0) {
+    if (line[4] == 'Q') { messageCount++; setMood(MOOD_THINK); }
+    receiveImages(line + 4);
+    drawTitleBar(line[4] == 'Q' ? "PROCESSING" : "answer");
+    return;
+  }
   if (strcmp(line, "BEEP") == 0) { playChime(); Serial.println(F("[esp] beep")); return; }
   if (strncmp(line, "QR:", 3) == 0) {
     // QR:<url>  or  QR:<url>|<label>   (a deep link never contains a raw '|')
@@ -1237,6 +1358,8 @@ static void handleLine(char *line) {
         drawListening(body[0] ? body : "Listening... speak now");
         return;
       case 'M':
+        if (mood != MOOD_LISTEN) return;       // a late one must not draw over the next screen
+        if (state == ST_RECORDING) recPcLevel = true;
         drawLevel((int)strtol(body, nullptr, 10));
         return;
       case 'R': {
@@ -1412,6 +1535,7 @@ void loop() {
 
   if (state == ST_RECORDING) {
     pumpMic();
+    pollSerial();                              // the PC mic's level, for the wave
     if (millis() - recStartMs >= recLimitMs) {
       if (recFromButton) Serial.println(F("[esp] recording hit the time limit"));
       stopRecording();

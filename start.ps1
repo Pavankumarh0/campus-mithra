@@ -2,6 +2,7 @@
 #
 #   .\start.ps1              server + push-to-talk client on COM9
 #   .\start.ps1 -Port COM5   a different ESP32 port
+#   .\start.ps1 -PcSpeaker   also speak on the PC speakers
 #   .\start.ps1 -NoEsp32     no kiosk; PC earphone mic + Ctrl+Alt+4, PC speakers
 #
 # Opens two windows: the server log, and the talk window. Then hold the button
@@ -12,7 +13,8 @@
 
 param(
     [string]$Port = "COM9",
-    [switch]$NoEsp32
+    [switch]$NoEsp32,
+    [switch]$PcSpeaker
 )
 
 $root = $PSScriptRoot
@@ -60,9 +62,11 @@ Write-Host "Server up: $($h.chunks) chunks, model $($h.model), speech-to-text $(
 
 # 3. The talk window.
 $esp = if ($NoEsp32) { "none" } else { $Port }
+# Answers play on the kiosk speaker; -PcSpeaker adds the PC speakers.
+$audio = if ($PcSpeaker) { " --pc-audio" } else { "" }
 $clientCmd = "`$env:PYTHONIOENCODING = 'utf-8'; " +
              "`$host.UI.RawUI.WindowTitle = 'Campus Mithra - hold the kiosk button to talk'; " +
-             "Set-Location '$root'; & '$py' pc_client.py --esp32 $esp"
+             "Set-Location '$root'; & '$py' pc_client.py --esp32 $esp$audio"
 Start-Process powershell -ArgumentList '-NoExit', '-NoProfile', '-Command', $clientCmd
 
 Write-Host ""

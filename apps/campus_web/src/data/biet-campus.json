@@ -1,0 +1,612 @@
+{
+ "source": "Paths: (c) OpenStreetMap contributors, ODbL 1.0, read 1 December 2026.",
+ "map": {
+  "name": "BIET Davanagere",
+  "width": 1200,
+  "height": 900,
+  "metersPerUnit": 1,
+  "backgroundUrl": null,
+  "geo": {
+   "lat": 14.4449,
+   "lng": 75.9047,
+   "rotationDeg": 0
+  },
+  "nodes": [
+   {
+    "id": "b1",
+    "x": 116,
+    "y": 398,
+    "label": "Shamanur Road, BIET College stop",
+    "landmark": "BIET College bus stop",
+    "buildingId": null
+   },
+   {
+    "id": "b2",
+    "x": 208,
+    "y": 465,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b3",
+    "x": 228,
+    "y": 465,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b4",
+    "x": 231,
+    "y": 478,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b5",
+    "x": 209,
+    "y": 479,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b6",
+    "x": 218,
+    "y": 520,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b7",
+    "x": 233,
+    "y": 526,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b8",
+    "x": 122,
+    "y": 388,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b9",
+    "x": 142,
+    "y": 394,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b10",
+    "x": 521,
+    "y": 347,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b11",
+    "x": 523,
+    "y": 407,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b12",
+    "x": 694,
+    "y": 403,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b13",
+    "x": 693,
+    "y": 410,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b14",
+    "x": 910,
+    "y": 470,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b15",
+    "x": 156,
+    "y": 328,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b16",
+    "x": 727,
+    "y": 283,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b17",
+    "x": 822,
+    "y": 134,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b18",
+    "x": 876,
+    "y": 130,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b19",
+    "x": 891,
+    "y": 110,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b20",
+    "x": 976,
+    "y": 119,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b21",
+    "x": 465,
+    "y": 431,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b22",
+    "x": 466,
+    "y": 498,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b23",
+    "x": 462,
+    "y": 579,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b24",
+    "x": 466,
+    "y": 512,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b25",
+    "x": 109,
+    "y": 413,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b26",
+    "x": 189,
+    "y": 399,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b27",
+    "x": 91,
+    "y": 467,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b28",
+    "x": 80,
+    "y": 601,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b29",
+    "x": 40,
+    "y": 835,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b30",
+    "x": 278,
+    "y": 943,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b31",
+    "x": 294,
+    "y": 918,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b32",
+    "x": 397,
+    "y": 849,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b33",
+    "x": 480,
+    "y": 731,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b34",
+    "x": 372,
+    "y": 718,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b35",
+    "x": 316,
+    "y": 436,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b36",
+    "x": 320,
+    "y": 516,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b37",
+    "x": 1100,
+    "y": 128,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b38",
+    "x": 312,
+    "y": 384,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   },
+   {
+    "id": "b39",
+    "x": 468,
+    "y": 367,
+    "label": "Path point",
+    "landmark": null,
+    "buildingId": null
+   }
+  ],
+  "edges": [
+   {
+    "id": "e1",
+    "from": "b2",
+    "to": "b3",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e2",
+    "from": "b3",
+    "to": "b4",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e3",
+    "from": "b4",
+    "to": "b5",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e4",
+    "from": "b5",
+    "to": "b6",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e5",
+    "from": "b6",
+    "to": "b7",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e6",
+    "from": "b8",
+    "to": "b9",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e7",
+    "from": "b9",
+    "to": "b10",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e8",
+    "from": "b10",
+    "to": "b11",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e9",
+    "from": "b11",
+    "to": "b12",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e10",
+    "from": "b12",
+    "to": "b13",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e11",
+    "from": "b13",
+    "to": "b14",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e12",
+    "from": "b8",
+    "to": "b15",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e13",
+    "from": "b15",
+    "to": "b16",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e14",
+    "from": "b16",
+    "to": "b17",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e15",
+    "from": "b17",
+    "to": "b18",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e16",
+    "from": "b18",
+    "to": "b19",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e17",
+    "from": "b19",
+    "to": "b20",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e18",
+    "from": "b21",
+    "to": "b22",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e19",
+    "from": "b23",
+    "to": "b24",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e20",
+    "from": "b25",
+    "to": "b26",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e21",
+    "from": "b25",
+    "to": "b1",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e22",
+    "from": "b25",
+    "to": "b27",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e23",
+    "from": "b27",
+    "to": "b28",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e24",
+    "from": "b28",
+    "to": "b29",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e25",
+    "from": "b29",
+    "to": "b30",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e26",
+    "from": "b30",
+    "to": "b31",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e27",
+    "from": "b31",
+    "to": "b32",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e28",
+    "from": "b32",
+    "to": "b33",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e29",
+    "from": "b33",
+    "to": "b34",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e30",
+    "from": "b1",
+    "to": "b8",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e31",
+    "from": "b35",
+    "to": "b36",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e32",
+    "from": "b20",
+    "to": "b37",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e33",
+    "from": "b26",
+    "to": "b2",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e34",
+    "from": "b26",
+    "to": "b38",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e35",
+    "from": "b38",
+    "to": "b39",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e36",
+    "from": "b39",
+    "to": "b21",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e37",
+    "from": "b38",
+    "to": "b35",
+    "accessible": true,
+    "note": null
+   },
+   {
+    "id": "e38",
+    "from": "b36",
+    "to": "b24",
+    "accessible": true,
+    "note": null
+   }
+  ],
+  "isSample": false
+ },
+ "buildings": [],
+ "removedBuildingIds": [
+  "biet-admin-block",
+  "biet-library",
+  "biet-textile-block",
+  "biet-is-department",
+  "biet-mech-block",
+  "biet-workshop-block",
+  "biet-canteen",
+  "biet-guest-house",
+  "biet-boys-hostel",
+  "biet-hemavathi-hostel",
+  "biet-netravathi-hostel"
+ ]
+}

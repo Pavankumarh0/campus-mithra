@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AdvancedMarker, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { ArrowLeft, Building2, Link2, MapPin, Move, Plus, Save, Search, Trash2 } from 'lucide-react';
 import { GoogleCampusMap, MapsProvider } from '@/components/GoogleCampusMap';
+import { ClearCampusMap } from '@/components/LoadBietCampus';
 import { Badge, Button, ErrorBox, Field, Notice, PageHeader, Spinner, Tabs, cx } from '@/components/ui';
 import { adminListBuildings, saveBuilding, saveCampusMap, slugify } from '@/lib/admin-data';
 import { BUILDING_CATEGORY_LABELS } from '@/lib/constants';
@@ -148,6 +149,11 @@ function Placement() {
       <PageHeader eyebrow="Campus map" title="Draw and test routes on satellite"
         subtitle="Add path points along real walkways, connect them, and preview a route before saving. Students then get live directions from where they stand."
         actions={<><Link href="/admin/map" className="inline-flex items-center gap-2 rounded-full border-2 border-ink px-5 py-2.5 text-xs font-extrabold uppercase tracking-[0.06em]"><ArrowLeft className="h-4 w-4" /> Plan editor</Link>
+          <ClearCampusMap buildings={buildings} paths={map.nodes.length} onCleared={(m) => {
+            if (m) setMap(m);
+            setBuildings([]); setChanged(new Set()); setSel(null); setConnectFrom(null); setRouteFrom(''); setRouteTo('');
+            setMsg('The map is empty. Add your buildings, then draw and connect the paths.');
+          }} />
           <Button onClick={save} busy={busy} disabled={!geo}><Save className="h-4 w-4" /> Save</Button></>} />
       {error && <div className="mb-4"><ErrorBox message={error} /></div>}
       {msg && <div className="mb-4"><Notice tone="green">{msg}</Notice></div>}
@@ -240,10 +246,10 @@ function Placement() {
   );
 }
 
-/** Finds the campus with Google's geocoder (your key), e.g. "The Oxford College of Engineering, Bengaluru". */
+/** Finds the campus with Google's geocoder (your key), e.g. "BIET, Davanagere". */
 function FindCampus({ geo, onFound }: { geo: GeoRef | null; onFound: (g: { lat: number; lng: number }) => void }) {
   const geocoding = useMapsLibrary('geocoding');
-  const [q, setQ] = useState('The Oxford College of Engineering, Bommanahalli, Bengaluru');
+  const [q, setQ] = useState(publicEnv.collegeName);
   const [results, setResults] = useState<google.maps.GeocoderResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const geocoder = useMemo(() => (geocoding ? new geocoding.Geocoder() : null), [geocoding]);
@@ -266,7 +272,7 @@ function FindCampus({ geo, onFound }: { geo: GeoRef | null; onFound: (g: { lat: 
       <h2 className="display text-3xl">1. Find the campus</h2>
       <form onSubmit={search} className="flex flex-col gap-2 sm:flex-row">
         <label htmlFor="campus-q" className="sr-only">Campus name and city</label>
-        <input id="campus-q" className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="The Oxford College of Engineering, Bengaluru" />
+        <input id="campus-q" className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="BIET, Davanagere" />
         <Button type="submit" disabled={!geocoder}><Search className="h-4 w-4" /> Search</Button>
       </form>
       {error && <p className="text-sm font-semibold text-tomato">{error}</p>}

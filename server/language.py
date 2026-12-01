@@ -23,6 +23,9 @@ from collections import OrderedDict
 
 import httpx
 
+# Built once: reading the certificate store takes about 0.3 s per client.
+SSL_CTX = httpx.create_ssl_context()
+
 log = logging.getLogger("language")
 
 SARVAM = "https://api.sarvam.ai"
@@ -188,7 +191,7 @@ async def understand(text: str, detected: str | None = None) -> dict:
     if lang_code and lang_code.startswith("en"):
         return out                                    # English: no extra round trip
     try:
-        async with httpx.AsyncClient(timeout=15) as c:
+        async with httpx.AsyncClient(timeout=15, verify=SSL_CTX) as c:
             if lang_code:
                 english_job = _translate(c, text, lang_code, "en-IN")
                 roman_job = _roman(c, text, lang_code) if not _ascii(text) else asyncio.sleep(0, text)
@@ -217,7 +220,7 @@ async def from_english(text: str, lang: str, style: str = "mixed") -> tuple[str,
     if key in _cache:
         return _cache[key]
     target = LANGUAGES[lang]["code"]
-    async with httpx.AsyncClient(timeout=15) as c:
+    async with httpx.AsyncClient(timeout=15, verify=SSL_CTX) as c:
         if style == "native":
             native, _ = await _translate(c, text, "en-IN", target, model=NATIVE_MODEL)
             roman = romanize(native)       # letter for letter what is spoken

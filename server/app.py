@@ -17,10 +17,10 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-import language, llm, speech
+import facts, language, llm, speech
 from campus_time import campus_today
 from rag import Retriever
-from grounding import grounded_sources, has_conflicting_hours, verify_context_signature
+from grounding import amounts_match_subject, correct_names, grounded_sources, has_conflicting_hours, verify_context_signature
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
 log = logging.getLogger("mithra")
@@ -48,6 +48,21 @@ THANKS = re.compile(r"^\W*(thanks|thank you|thank you very much|ok thanks|bye|go
 RET: Retriever | None = None
 AUDIO: "OrderedDict[str, dict]" = OrderedDict()
 LAST_Q: dict = {}
+PCM: "OrderedDict[tuple, asyncio.Task]" = OrderedDict()      # (voice, text) -> the kiosk's speech
+
+
+def kiosk_speech(item: dict) -> asyncio.Task:
+    """Start making (or reuse) the spoken answer for the kiosk speaker."""
+    key = (item.get("voice", VOICE), speech.for_speech(item["text"]))
+    task = PCM.get(key)
+    if task is None or (task.done() and (task.cancelled() or task.exception())):
+        task = PCM[key] = asyncio.create_task(speech.synth_pcm16(key[1], key[0], I2S_RATE))
+        # Seen here so a failure nobody fetches is not reported as "never retrieved".
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    PCM.move_to_end(key)
+    while len(PCM) > 40:
+        PCM.popitem(last=False)
+    return task
 
 
 @asynccontextmanager
@@ -62,10 +77,14 @@ async def lifespan(_: FastAPI):
     log.info("Speech-to-text provider: %s", speech.provider())
     # A no-op for Sarvam, which has no local model to load.
     warm = asyncio.create_task(asyncio.to_thread(speech.warmup))
+    warm_llm = asyncio.create_task(llm.warmup())
+    if TTS_ON:
+        kiosk_speech({"text": DONT_KNOW})        # the most repeated answer: always ready
     try:
         yield
     finally:
         warm.cancel()
+        warm_llm.cancel()
 
 
 app = FastAPI(title="Campus Mithra", lifespan=lifespan)
@@ -97,7 +116,7 @@ def pack(q, a, in_scope, sources=(), via="gemma"):
 
 _STOP = set("""a an the is are was were be of to in on at for from by with and or what which who
 whom how when where why do does did can could will would i me my we our you your it its this that
-there here about tell please much many any some have has had get give college campus oxford""".split())
+there here about tell please much many any some have has had get give college campus biet bapuji davanagere davangere""".split())
 
 
 def _words(text: str) -> set[str]:
@@ -158,6 +177,10 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
         return pack(q, META["greeting"], True)
     if THANKS.match(q):
         return pack(q, "You're welcome! Ask me anything else about the campus.", True)
+    exact = facts.answer(q)
+    if exact:
+        LAST_Q[sid] = q
+        return pack(q, exact[0], True, [exact[1]], via="facts")
     hits = []
     kb_hits = []
     kb_relevant = False
@@ -180,6 +203,7 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
     if has_conflicting_hours(hits):
         log.warning("declined answer because active sources conflict on hours")
         return pack(q, DONT_KNOW, False, via="conflict")
+    hits = llm.fit_context(hits)
     # Each section is labelled with its file, so Gemma can say which ones it used.
     today = campus_today()
     ctx = f"Current date in Asia/Kolkata: {today}.\n\n" + "\n\n".join(
@@ -200,9 +224,13 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
         return pack(q, NOT_FOUND, False, via="unknown")
 
     answer, cited = llm.split_sources(raw)
+    answer = correct_names(re.sub(r"\s*\bSource:[^\n]*", "", answer).strip(), hits)
     sources = grounded_sources(answer, hits)
     if sources is None:
         log.info("rejected ungrounded answer; retrieved %s", ", ".join(retrieved))
+        return pack(q, DONT_KNOW, False, via="unknown")
+    if not amounts_match_subject(q, answer, hits):
+        log.info("rejected an amount that is not for what was asked; retrieved %s", ", ".join(retrieved))
         return pack(q, DONT_KNOW, False, via="unknown")
     # Preserve only cited sources that were both retrieved and support the text.
     sources = [s for s in cited if s in sources] or sources
@@ -271,7 +299,10 @@ async def api_speak(body: Speak):
 @app.post("/api/ask")
 async def api_ask(body: Ask, request: Request):
     verify_campus_context(body, request)
-    return await localize(await answer_question(body.question, body.session, body.campus_context), body.language, body.style)
+    r = await localize(await answer_question(body.question, body.session, body.campus_context), body.language, body.style)
+    if body.session in ("kiosk", "pc") and r.get("audio_id") in AUDIO:
+        kiosk_speech(AUDIO[r["audio_id"]])       # under way before the kiosk asks for it
+    return r
 
 
 @app.post("/api/understand")
@@ -362,15 +393,14 @@ async def audio(aid: str, ext: str):
     if not item or ext not in ("mp3", "u8", "s16"):
         return Response(status_code=404)
     try:
+        if ext == "s16":
+            # 16-bit for the I2S amplifier kiosk (MAX98357A)
+            pcm = await asyncio.shield(kiosk_speech(item))
+            return Response(pcm, media_type="application/octet-stream")
         if "mp3" not in item:
             item["mp3"] = await speech.synth_mp3(speech.for_speech(item["text"]), item.get("voice", VOICE))
         if ext == "mp3":
             return Response(item["mp3"], media_type="audio/mpeg")
-        if ext == "s16":
-            # 16-bit for the I2S amplifier kiosk (MAX98357A)
-            if "s16" not in item:
-                item["s16"] = await asyncio.to_thread(speech.mp3_to_pcm16, item["mp3"], I2S_RATE)
-            return Response(item["s16"], media_type="application/octet-stream")
         if "u8" not in item:
             item["u8"] = await asyncio.to_thread(speech.mp3_to_u8, item["mp3"], PLAY_RATE)
         return Response(item["u8"], media_type="application/octet-stream")
@@ -382,10 +412,9 @@ async def audio(aid: str, ext: str):
 @app.get("/api/health")
 async def health():
     backend = os.getenv("LLM_BACKEND", "ollama")
-    # Report the model actually in use: GEMMA_MODEL is the Ollama tag and says
-    # nothing about which model answers when the backend is gemini.
+    # Report the model actually in use.
     model = (os.getenv("GEMINI_MODEL", "gemma-3-27b-it") if backend == "gemini"
-             else os.getenv("GEMMA_MODEL", "gemma3:4b"))
+             else llm.ollama_model())
     return {"ok": True, "college": META["name"], "chunks": len(RET.chunks), "embeddings": RET.E is not None,
             "backend": backend, "model": model, "stt": speech.provider(),
             "embed_model": RET.model or None}

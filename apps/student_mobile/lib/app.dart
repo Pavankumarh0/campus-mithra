@@ -79,7 +79,7 @@ class _CampusAppState extends State<CampusApp> {
         session: widget.session,
         repo: widget.repo,
         child: MaterialApp.router(
-          title: 'Oxford College | Campus Mithra',
+          title: 'BIET Davanagere | Campus Mithra',
           debugShowCheckedModeBanner: false,
           theme: campusTheme(),
           scaffoldMessengerKey: _messenger,
