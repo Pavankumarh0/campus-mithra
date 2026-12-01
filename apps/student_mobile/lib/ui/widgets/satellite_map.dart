@@ -29,7 +29,11 @@ class SatelliteCampusMap extends StatefulWidget {
     this.showMyLocation = false,
     this.follow,
     this.nav = false,
+    this.bearing,
   });
+
+  /// Direction of travel (degrees from north): the navigation camera faces it.
+  final double? bearing;
 
   /// Navigation look: blue route, framed on the route, zoomed in on the walker.
   final bool nav;
@@ -52,7 +56,6 @@ class SatelliteCampusMap extends StatefulWidget {
 
 class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
   GoogleMapController? _controller;
-  bool _zoomed = false;
 
   PlanFrame get _frame => PlanFrame(width: widget.map.width, height: widget.map.height, metersPerUnit: widget.map.metersPerUnit, geo: widget.map.geo!);
   LatLng _ll(PlanPoint p) {
@@ -65,14 +68,14 @@ class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
     super.didUpdateWidget(old);
     final f = widget.follow;
     if (f != null && (old.follow?.lat != f.lat || old.follow?.lng != f.lng)) {
-      if (widget.nav && !_zoomed) {
-        _zoomed = true;
-        _controller?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(f.lat, f.lng), 19));
+      if (widget.nav) {
+        // Navigation camera: close in, facing the way the walker goes, tilted.
+        _controller?.animateCamera(CameraUpdate.newCameraPosition(
+            CameraPosition(target: LatLng(f.lat, f.lng), zoom: 19, tilt: 50, bearing: widget.bearing ?? 0)));
       } else {
         _controller?.animateCamera(CameraUpdate.newLatLng(LatLng(f.lat, f.lng)));
       }
     }
-    if (f == null) _zoomed = false;
     if (widget.nav && f == null && !_samePoints(old.routePoints, widget.routePoints)) _fit();
   }
 
@@ -141,8 +144,18 @@ class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
             patterns: e.accessible ? const [] : [PatternItem.dash(8), PatternItem.gap(8)],
           ),
       if ((widget.routePoints?.length ?? 0) > 1) ...[
-        Polyline(polylineId: const PolylineId('route-outline'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF1A5FB4) : Brand.ink, width: widget.nav ? 11 : 10, zIndex: 5),
-        Polyline(polylineId: const PolylineId('route'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF4C8DF6) : Brand.sun, width: widget.nav ? 7 : 6, zIndex: 6),
+        Polyline(polylineId: const PolylineId('route-outline'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF1A5FB4) : Brand.ink, width: widget.nav ? (widget.follow != null ? 22 : 12) : 10, zIndex: 5),
+        Polyline(polylineId: const PolylineId('route'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF4C8DF6) : Brand.sun, width: widget.nav ? (widget.follow != null ? 15 : 8) : 6, zIndex: 6),
+        // Dotted line from where you stand to the road the route starts on.
+        if (widget.nav && widget.follow != null)
+          Polyline(
+            polylineId: const PolylineId('route-lead'),
+            points: [LatLng(widget.follow!.lat, widget.follow!.lng), _ll(widget.routePoints!.first)],
+            color: const Color(0xFF1A73E8),
+            width: 6,
+            patterns: [PatternItem.dot, PatternItem.gap(10)],
+            zIndex: 7,
+          ),
       ],
     };
     final markers = <Marker>{
@@ -162,7 +175,7 @@ class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
     };
 
     return GoogleMap(
-      mapType: MapType.hybrid,
+      mapType: widget.nav && widget.follow != null ? MapType.normal : MapType.hybrid,
       initialCameraPosition: CameraPosition(target: LatLng(map.geo!.lat, map.geo!.lng), zoom: 17),
       onMapCreated: (c) {
         _controller = c;

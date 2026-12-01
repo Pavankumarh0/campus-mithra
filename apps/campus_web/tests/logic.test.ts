@@ -288,3 +288,31 @@ describe('live navigation from the walker\'s position', () => {
     expect(routeFromPosition(map, { x: lib.x, y: lib.y }, lib.id).status).toBe('arrived');
   });
 });
+
+describe('roads traced with many points', () => {
+  // Gate -> 3 shape points along a gently curving road -> a left turn -> Library.
+  const traced: CampusMap = {
+    name: 't', width: 400, height: 400, metersPerUnit: 1, backgroundUrl: null, isSample: false,
+    nodes: [
+      { id: 'g', x: 0, y: 200, label: 'Main Gate', landmark: null, buildingId: null },
+      { id: 's1', x: 50, y: 201, label: 'Path point', landmark: null, buildingId: null },
+      { id: 's2', x: 100, y: 203, label: 'Path point', landmark: null, buildingId: null },
+      { id: 's3', x: 150, y: 203, label: 'Path point', landmark: null, buildingId: null },
+      { id: 'l', x: 150, y: 120, label: 'Library entrance', landmark: null, buildingId: 'lib' },
+    ],
+    edges: [
+      { id: 'a', from: 'g', to: 's1', accessible: true, note: 'Main road' }, { id: 'b', from: 's1', to: 's2', accessible: true, note: 'Main road' },
+      { id: 'c', from: 's2', to: 's3', accessible: true, note: 'Main road' }, { id: 'd', from: 's3', to: 'l', accessible: true, note: null },
+    ],
+  };
+  it('gives one step per stretch of road, not one per traced point', () => {
+    const r = findRoute(traced, 'g', 'l')!;
+    expect(r.steps.map((s) => s.text)).toEqual([
+      'Start at Main Gate.',
+      'Walk 150 m along the Main road.',
+      'Turn left and walk 83 m to Library entrance.',
+      'You have arrived at Library entrance.',
+    ]);
+    expect(r.nodeIds).toEqual(['g', 's1', 's2', 's3', 'l']);   // the line still follows every point
+  });
+});

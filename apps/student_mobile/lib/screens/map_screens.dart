@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -79,7 +80,10 @@ class RoutePlanner extends StatefulWidget {
 enum _Gps { off, asking, tracking, denied, disabled, error }
 
 class _RoutePlannerState extends State<RoutePlanner> {
-  late String? _from = _known(widget.initialFrom);
+  // A shared route (QR or link) starts from where you are, like a phone maps app.
+  late String? _from = widget.initialTo != null && widget.data.map?.geo != null && _known(widget.initialTo) != null
+      ? myLocation
+      : _known(widget.initialFrom);
   late String? _to = _known(widget.initialTo);
   bool _stepFree = false;
   bool _satellite = true;
@@ -179,7 +183,30 @@ class _RoutePlannerState extends State<RoutePlanner> {
 
   // --- full-screen navigation layout (like a phone maps app) -------------------
   bool _editing = false;
-  String? _beforeStart;
+  late String? _beforeStart = _known(widget.initialFrom);
+
+  /// Direction (degrees from north) of the route where the walker is.
+  double? _bearingAlong(List<PlanPoint> pts, PlanPoint here) {
+    var best = -1;
+    var bestD = double.infinity;
+    for (var i = 1; i < pts.length; i++) {
+      final a = pts[i - 1], b = pts[i];
+      final vx = b.x - a.x, vy = b.y - a.y, len2 = vx * vx + vy * vy;
+      final t = len2 == 0 ? 0.0 : (((here.x - a.x) * vx + (here.y - a.y) * vy) / len2).clamp(0.0, 1.0);
+      final dx = here.x - (a.x + t * vx), dy = here.y - (a.y + t * vy);
+      final d = dx * dx + dy * dy;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best < 0) return null;
+    final p = toLatLng(_frame, pts[best - 1]), q = toLatLng(_frame, pts[best]);
+    const r = math.pi / 180;
+    final f1 = p.lat * r, f2 = q.lat * r, dl = (q.lng - p.lng) * r;
+    final y = math.sin(dl) * math.cos(f2), x = math.cos(f1) * math.sin(f2) - math.sin(f1) * math.cos(f2) * math.cos(dl);
+    return (math.atan2(y, x) / r + 360) % 360;
+  }
   static const _green = Color(0xFF0B7A4B);
   static const _blue = Color(0xFF1A73E8);
 
@@ -261,6 +288,7 @@ class _RoutePlannerState extends State<RoutePlanner> {
             highlightBuildingId: to?.buildingId,
             showMyLocation: _gps == _Gps.tracking,
             follow: live != null && _fix != null ? LatLngPoint(_fix!.latitude, _fix!.longitude) : null,
+            bearing: live != null && here != null ? _bearingAlong(live.points, here) : null,
             onBuildingTap: navigating ? null : (b) => _choose(() => _to = _known(b.id)),
             nav: true,
           )

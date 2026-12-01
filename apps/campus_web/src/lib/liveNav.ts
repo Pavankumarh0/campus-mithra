@@ -3,7 +3,7 @@
 // are never sent anywhere. Ported to Dart in
 // apps/student_mobile/lib/core/live_nav.dart.
 import type { PlanPoint } from './geo';
-import { findRoute, turnWord, WALKING_METERS_PER_MINUTE, type CampusMap, type MapEdge, type Route } from './navigation';
+import { findRoute, isShapePoint, turnWord, WALKING_METERS_PER_MINUTE, type CampusMap, type MapEdge, type Route } from './navigation';
 
 /** Further than this from every walkway = not on campus (or a bad fix). */
 export const MAX_SNAP_M = 60;
@@ -100,7 +100,8 @@ export function routeFromPosition(map: CampusMap, p: PlanPoint, toId: string, op
   for (let k = 1; k < points.length - 1; k++) {
     const a = points[k - 1], b = points[k], c = points[k + 1];
     const turn = turnWord(b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y);
-    if (turn !== 'Continue straight') maneuvers.push({ index: k, text: `${turn} at ${labels[k]}`, kind: 'turn' });
+    const shape = isShapePoint({ label: labels[k] });
+    if (turn !== 'Continue straight') maneuvers.push({ index: k, text: shape ? turn : `${turn} at ${labels[k]}`, kind: 'turn' });
   }
   maneuvers.push({ index: points.length - 1, text: `Arrive at ${dest.label}`, kind: 'arrive' });
   return {

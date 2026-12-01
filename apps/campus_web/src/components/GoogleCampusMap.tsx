@@ -1,6 +1,6 @@
 'use client';
 
-import { useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AdvancedMarker, APIProvider, APIProviderContext, Circle, Map, Polygon, Polyline, useMap, type MapMouseEvent } from '@vis.gl/react-google-maps';
 import type { Building } from '@/lib/data';
 import { publicEnv } from '@/lib/env';
@@ -27,7 +27,7 @@ export function googleMapsReady(map: CampusMap | null | undefined): map is GeoCa
 }
 
 /** Fits the camera to the campus once, when the map first loads. */
-function FitCampus({ map, focus, fit, nav }: { map: GeoCampusMap; focus?: LatLng | null; fit?: LatLng[] | null; nav?: boolean }) {
+function FitCampus({ map, focus, fit, nav, heading }: { map: GeoCampusMap; focus?: LatLng | null; fit?: LatLng[] | null; nav?: boolean; heading?: number | null }) {
   const gmap = useMap();
   const done = useRef(false);
   const zoomed = useRef(false);
@@ -40,10 +40,19 @@ function FitCampus({ map, focus, fit, nav }: { map: GeoCampusMap; focus?: LatLng
     gmap.fitBounds({ north: Math.max(...lats), south: Math.min(...lats), east: Math.max(...lngs), west: Math.min(...lngs) }, 24);
   }, [gmap, map]);
   useEffect(() => {
-    if (!gmap || !focus) { zoomed.current = false; return; }
-    gmap.panTo(focus);
-    if (nav && !zoomed.current) { zoomed.current = true; gmap.setZoom(19); }   // navigation: close in on the walker
-  }, [gmap, focus, nav]);
+    if (!gmap || !focus) {
+      if (gmap && zoomed.current) gmap.moveCamera({ heading: 0, tilt: 0 });
+      zoomed.current = false;
+      return;
+    }
+    if (nav) {
+      // Navigation camera: close in on the walker, facing the way they walk, tilted.
+      gmap.moveCamera({ center: focus, zoom: zoomed.current ? gmap.getZoom() : 19, heading: heading ?? gmap.getHeading() ?? 0, tilt: 50 });
+      zoomed.current = true;
+    } else {
+      gmap.panTo(focus);
+    }
+  }, [gmap, focus, nav, heading]);
   // Route overview: show the whole route, not the whole campus.
   const fitKey = fit && fit.length > 1 ? fit.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join('|') : '';
   useEffect(() => {
@@ -57,7 +66,7 @@ function FitCampus({ map, focus, fit, nav }: { map: GeoCampusMap; focus?: LatLng
 
 export function GoogleCampusMap({
   map, buildings, routePoints, markers = [], me, followMe = false, highlightBuildingIds = [], selectedId,
-  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children, nav = false,
+  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children, nav = false, heading = null,
 }: {
   map: GeoCampusMap;
   buildings: Building[];
@@ -79,6 +88,8 @@ export function GoogleCampusMap({
   children?: ReactNode;
   /** Google-Maps-style navigation: blue route, no map controls, zoomed in on the walker. */
   nav?: boolean;
+  /** Direction of travel in degrees from north (navigation camera and arrow). */
+  heading?: number | null;
 }) {
   const nodes = useMemo(() => new globalThis.Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
   const walkways = useMemo(() => map.edges.flatMap((e) => {
@@ -98,7 +109,7 @@ export function GoogleCampusMap({
           mapId={publicEnv.googleMapsMapId}
           defaultCenter={{ lat: map.geo.lat, lng: map.geo.lng }}
           defaultZoom={17}
-          mapTypeId="hybrid"
+          mapTypeId={nav && followMe && me ? 'roadmap' : 'hybrid'}
           tilt={0}
           gestureHandling="greedy"
           disableDefaultUI
@@ -108,7 +119,7 @@ export function GoogleCampusMap({
           onClick={onMapClick ? (e) => { const p = fromMouse(e); if (p) onMapClick(p); } : undefined}
           style={{ width: '100%', height: '100%' }}
         >
-          <FitCampus map={map} focus={followMe && me ? { lat: me.lat, lng: me.lng } : null} fit={nav ? route : null} nav={nav} />
+          <FitCampus map={map} focus={followMe && me ? { lat: me.lat, lng: me.lng } : null} fit={nav ? route : null} nav={nav} heading={heading} />
 
           {walkways.map(({ e, path }) => (
             <Polyline key={e.id} path={path} strokeColor={e.accessible === false ? '#f6a28f' : '#f7f0e3'} strokeOpacity={0.9}
@@ -149,8 +160,14 @@ export function GoogleCampusMap({
 
           {route && route.length > 1 && (
             <>
-              <Polyline path={route} strokeColor={nav ? '#1a5fb4' : INK} strokeWeight={nav ? 11 : 10} strokeOpacity={1} clickable={false} zIndex={5} />
-              <Polyline path={route} strokeColor={nav ? '#4c8df6' : '#f1bd3b'} strokeWeight={nav ? 7 : 6} strokeOpacity={1} clickable={false} zIndex={6} />
+              {/* While walking (street zoom) the line is as wide as the road. */}
+              <Polyline path={route} strokeColor={nav ? '#1a5fb4' : INK} strokeWeight={nav ? (followMe && me ? 20 : 12) : 10} strokeOpacity={1} clickable={false} zIndex={5} />
+              <Polyline path={route} strokeColor={nav ? '#4c8df6' : '#f1bd3b'} strokeWeight={nav ? (followMe && me ? 14 : 8) : 6} strokeOpacity={1} clickable={false} zIndex={6} />
+              {nav && me && (
+                // Dotted line from where you stand to the road the route starts on.
+                <Polyline path={[{ lat: me.lat, lng: me.lng }, route[0]]} strokeOpacity={0} clickable={false} zIndex={7}
+                  icons={[{ icon: { path: google.maps.SymbolPath.CIRCLE, scale: 3, fillColor: '#1a73e8', fillOpacity: 1, strokeColor: '#1a73e8' }, offset: '0', repeat: '10px' }]} />
+              )}
             </>
           )}
 
@@ -168,8 +185,10 @@ export function GoogleCampusMap({
               <Circle center={{ lat: me.lat, lng: me.lng }} radius={me.accuracyM} fillColor="#4285f4" fillOpacity={0.15}
                 strokeColor="#4285f4" strokeOpacity={0.5} strokeWeight={1} clickable={false} />
               <AdvancedMarker position={{ lat: me.lat, lng: me.lng }} title="You are here" zIndex={20} anchorLeft="-50%" anchorTop="-50%">
-                <span aria-label="You are here" style={{ display: 'block', width: 20, height: 20, borderRadius: 999, background: '#4285f4',
-                  border: '3px solid #fff', boxShadow: '0 0 0 2px rgba(29,26,22,.6)' }} />
+                {nav && followMe ? <NavArrow heading={heading} /> : (
+                  <span aria-label="You are here" style={{ display: 'block', width: 20, height: 20, borderRadius: 999, background: '#4285f4',
+                    border: '3px solid #fff', boxShadow: '0 0 0 2px rgba(29,26,22,.6)' }} />
+                )}
               </AdvancedMarker>
             </>
           )}
@@ -177,6 +196,26 @@ export function GoogleCampusMap({
         </Map>
       </MapsProvider>
     </div>
+  );
+}
+
+/** The walker as a blue navigation arrow, pointing the way they walk on screen. */
+function NavArrow({ heading }: { heading: number | null }) {
+  const gmap = useMap();
+  const [mapHeading, setMapHeading] = useState(0);
+  useEffect(() => {
+    if (!gmap) return;
+    const read = () => setMapHeading(gmap.getHeading() ?? 0);
+    read();
+    const l = gmap.addListener('heading_changed', read);
+    return () => l.remove();
+  }, [gmap]);
+  return (
+    <svg width="40" height="40" viewBox="0 0 40 40" aria-label="You are here"
+      style={{ transform: `rotate(${(heading ?? mapHeading) - mapHeading}deg)`, filter: 'drop-shadow(0 2px 3px rgba(0,0,0,.35))' }}>
+      <circle cx="20" cy="20" r="18" fill="#fff" />
+      <path d="M20 6 L31 31 L20 25 L9 31 Z" fill="#1a73e8" />
+    </svg>
   );
 }
 

@@ -9,7 +9,7 @@ import { CampusMap, type MapMarker } from './CampusMap';
 import { GoogleCampusMap, googleMapsReady, type GeoMarker } from './GoogleCampusMap';
 import { MY_LOCATION, PlaceSelect, useCampus } from './RoutePlanner';
 import { Spinner } from './ui';
-import { toPlan } from '@/lib/geo';
+import { toLatLng, toPlan, type PlanPoint } from '@/lib/geo';
 import { progress, routeFromPosition, type Plan } from '@/lib/liveNav';
 import { findRoute } from '@/lib/navigation';
 import { useLivePosition } from '@/lib/useLivePosition';
@@ -34,6 +34,23 @@ function turnIcon(text: string, arrive = false): Icon {
   return ArrowUp;
 }
 
+/** Direction (degrees from north) of the route where the walker is. */
+function headingAlong(map: Parameters<typeof toLatLng>[0], points: PlanPoint[], here: PlanPoint): number | null {
+  let best = -1, bestD = Infinity;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const vx = b.x - a.x, vy = b.y - a.y, len2 = vx * vx + vy * vy;
+    const t = len2 ? Math.max(0, Math.min(1, ((here.x - a.x) * vx + (here.y - a.y) * vy) / len2)) : 0;
+    const d = Math.hypot(here.x - (a.x + t * vx), here.y - (a.y + t * vy));
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  if (best < 0) return null;
+  const A = toLatLng(map, points[best - 1]), B = toLatLng(map, points[best]);
+  const r = Math.PI / 180, f1 = A.lat * r, f2 = B.lat * r, dl = (B.lng - A.lng) * r;
+  const y = Math.sin(dl) * Math.cos(f2), x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
+
 const arrival = (minutes: number) =>
   new Date(Date.now() + minutes * 60_000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
@@ -45,6 +62,7 @@ export function NavigateView({ initialFrom = '', initialTo = '' }: { initialFrom
   const [editing, setEditing] = useState(false);
   const [showSteps, setShowSteps] = useState(false);
   const [beforeStart, setBeforeStart] = useState(initialFrom);
+  const autoStarted = useRef(false);
 
   const options = campus.data?.options ?? [];
   const fromOpt = options.find((o) => o.id === from);
@@ -69,6 +87,15 @@ export function NavigateView({ initialFrom = '', initialTo = '' }: { initialFrom
     setPlan(routeFromPosition(map, here, toOpt.nodeId, { accessibleOnly: stepFree }));
   }, [map, here, toOpt, stepFree, plan, prog?.offRoute]);
   const live = navigating && plan?.status === 'ok' ? plan.live : null;
+
+  // Like a phone maps app: a shared route starts from where you are, at once.
+  useEffect(() => {
+    if (autoStarted.current || !map?.geo || !initialTo) return;
+    autoStarted.current = true;
+    setBeforeStart(initialFrom);
+    setFrom(MY_LOCATION);
+  }, [map, initialTo, initialFrom]);
+  const heading = map?.geo && live && here ? headingAlong({ ...map, geo: map.geo }, live.points, here) : null;
 
   if (campus.loading) return <div className="grid h-dvh place-items-center bg-slate-100"><Spinner label="Loading the campus map" /></div>;
   if (campus.error || !map) {
@@ -124,7 +151,7 @@ export function NavigateView({ initialFrom = '', initialTo = '' }: { initialFrom
       <div className="absolute inset-0">
         {google ? (
           <GoogleCampusMap map={map} buildings={campus.data!.buildings} routePoints={routePoints} markers={geoMarkers}
-            me={navigating && position.fix ? position.fix : null} followMe={navigating && !!position.fix} nav
+            me={navigating && position.fix ? position.fix : null} followMe={navigating && !!position.fix} nav heading={heading}
             highlightBuildingIds={[toOpt?.buildingId].filter(Boolean) as string[]} onBuildingClick={navigating ? undefined : (id) => setTo(id)}
             className="h-full w-full" />
         ) : (
@@ -206,7 +233,7 @@ export function NavigateView({ initialFrom = '', initialTo = '' }: { initialFrom
                 )}
               </div>
               {navigating ? (
-                <button onClick={exit} className="flex shrink-0 items-center gap-1.5 rounded-full bg-red-600 px-5 py-3 font-bold text-white">
+                <button onClick={exit} className="flex shrink-0 items-center gap-1.5 rounded-full bg-red-600 px-5 py-3 font-bold text-white" aria-label="Exit navigation and show the route overview">
                   <X className="h-5 w-5" aria-hidden /> Exit
                 </button>
               ) : map.geo && toOpt ? (

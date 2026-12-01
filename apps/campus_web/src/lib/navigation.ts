@@ -127,26 +127,40 @@ export function turnWord(ax: number, ay: number, bx: number, by: number): string
   return a < 60 ? `Bear ${side}` : `Turn ${side}`;
 }
 
+/** Points traced along a road only to follow its shape, not named places. */
+export function isShapePoint(n: { label: string; landmark?: string | null; buildingId?: string | null }): boolean {
+  return !n.buildingId && !n.landmark && /^(path point|new point|point|)$/i.test(n.label.trim());
+}
+
+/* One step per stretch of road: points traced only for the road's shape are
+   walked through ("continue straight") without a step of their own. */
 function describeRoute(map: CampusMap, nodeIds: string[], edges: MapEdge[]): RouteStep[] {
   const nodes = new Map(map.nodes.map((n) => [n.id, n]));
   const start = nodes.get(nodeIds[0])!;
   if (nodeIds.length === 1) return [{ nodeId: start.id, text: `You are at ${start.label}.`, distanceM: 0 }];
 
   const steps: RouteStep[] = [{ nodeId: start.id, text: `Start at ${start.label}.`, distanceM: 0 }];
+  type Leg = { turn: string | null; d: number; to: MapNode; note: string | null | undefined; steps: boolean };
+  const legs: Leg[] = [];
   for (let i = 1; i < nodeIds.length; i++) {
     const a = nodes.get(nodeIds[i - 1])!;
     const b = nodes.get(nodeIds[i])!;
-    const d = Math.round(edgeLength(a, b, map.metersPerUnit));
-    let lead = `Walk ${d} m`;
-    if (i > 1) {
-      const p = nodes.get(nodeIds[i - 2])!;
-      const turn = turnWord(a.x - p.x, a.y - p.y, b.x - a.x, b.y - a.y);
-      lead = turn === 'Continue straight' ? `Continue straight for ${d} m` : `${turn} and walk ${d} m`;
+    const d = edgeLength(a, b, map.metersPerUnit);
+    const turn = i > 1 ? (() => { const p = nodes.get(nodeIds[i - 2])!; return turnWord(a.x - p.x, a.y - p.y, b.x - a.x, b.y - a.y); })() : null;
+    const edge = edges[i - 1];
+    const last = legs[legs.length - 1];
+    if (last && turn === 'Continue straight' && isShapePoint(a) && (last.note ?? null) === (edge.note ?? null) && last.steps === (edge.accessible === false)) {
+      last.d += d; last.to = b;
+    } else {
+      legs.push({ turn, d, to: b, note: edge.note, steps: edge.accessible === false });
     }
-    const via = edges[i - 1].note ? ` along the ${edges[i - 1].note}` : '';
-    const mark = b.landmark ? ` (${b.landmark})` : '';
-    const stairs = edges[i - 1].accessible === false ? ' - includes steps' : '';
-    steps.push({ nodeId: b.id, text: `${lead}${via} to ${b.label}${mark}${stairs}.`, distanceM: d });
+  }
+  for (const leg of legs) {
+    const d = Math.round(leg.d);
+    const lead = leg.turn === null ? `Walk ${d} m` : leg.turn === 'Continue straight' ? `Continue straight for ${d} m` : `${leg.turn} and walk ${d} m`;
+    const via = leg.note ? ` along the ${leg.note}` : '';
+    const to = isShapePoint(leg.to) ? '' : ` to ${leg.to.label}${leg.to.landmark ? ` (${leg.to.landmark})` : ''}`;
+    steps.push({ nodeId: leg.to.id, text: `${lead}${via}${to}${leg.steps ? ' - includes steps' : ''}.`, distanceM: d });
   }
   const end = nodes.get(nodeIds[nodeIds.length - 1])!;
   steps.push({ nodeId: end.id, text: `You have arrived at ${end.label}.`, distanceM: 0 });

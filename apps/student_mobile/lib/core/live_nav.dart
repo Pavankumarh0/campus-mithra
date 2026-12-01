@@ -113,7 +113,7 @@ LivePlan routeFromPosition(CampusMapData map, PlanPoint p, String toId, {bool ac
   for (var k = 1; k < points.length - 1; k++) {
     final a = points[k - 1], b = points[k], c = points[k + 1];
     final turn = turnWord(b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y);
-    if (turn != 'Continue straight') maneuvers.add(Maneuver(k, '$turn at ${labels[k]}'));
+    if (turn != 'Continue straight') maneuvers.add(Maneuver(k, isShapePoint(labels[k]) ? turn : '$turn at ${labels[k]}'));
   }
   maneuvers.add(Maneuver(points.length - 1, 'Arrive at ${dest.label}', arrive: true));
   return LivePlan(PlanStatus.ok,

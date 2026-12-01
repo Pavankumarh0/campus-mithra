@@ -176,25 +176,52 @@ String turnWord(double ax, double ay, double bx, double by) {
   return a < 60 ? 'Bear $side' : 'Turn $side';
 }
 
+/// Points traced along a road only to follow its shape, not named places.
+bool isShapePoint(String label, {String? landmark, String? buildingId}) =>
+    buildingId == null && landmark == null && RegExp(r'^(path point|new point|point|)$', caseSensitive: false).hasMatch(label.trim());
+
+class _Leg {
+  _Leg(this.turn, this.d, this.to, this.note, this.steps);
+  final String? turn;
+  double d;
+  MapNode to;
+  final String? note;
+  final bool steps;
+}
+
+/// One step per stretch of road: points traced only for the road's shape are
+/// walked through ("continue straight") without a step of their own.
 List<RouteStep> _describe(CampusMapData map, Map<String, MapNode> nodes, List<String> ids, List<MapEdge> edges) {
   final start = nodes[ids.first]!;
   if (ids.length == 1) return [RouteStep(start.id, 'You are at ${start.label}.', 0)];
   final steps = [RouteStep(start.id, 'Start at ${start.label}.', 0)];
+  final legs = <_Leg>[];
   for (var i = 1; i < ids.length; i++) {
     final a = nodes[ids[i - 1]]!;
     final b = nodes[ids[i]]!;
-    final d = _length(a, b, map.metersPerUnit).round();
-    var lead = 'Walk $d m';
+    final d = _length(a, b, map.metersPerUnit);
+    String? turn;
     if (i > 1) {
       final p = nodes[ids[i - 2]]!;
-      final turn = turnWord(a.x - p.x, a.y - p.y, b.x - a.x, b.y - a.y);
-      lead = turn == 'Continue straight' ? 'Continue straight for $d m' : '$turn and walk $d m';
+      turn = turnWord(a.x - p.x, a.y - p.y, b.x - a.x, b.y - a.y);
     }
     final edge = edges[i - 1];
-    final via = edge.note != null ? ' along the ${edge.note}' : '';
-    final mark = b.landmark != null ? ' (${b.landmark})' : '';
-    final stairs = edge.accessible ? '' : ' - includes steps';
-    steps.add(RouteStep(b.id, '$lead$via to ${b.label}$mark$stairs.', d));
+    final last = legs.isEmpty ? null : legs.last;
+    if (last != null && turn == 'Continue straight' && isShapePoint(a.label, landmark: a.landmark, buildingId: a.buildingId) &&
+        last.note == edge.note && last.steps == !edge.accessible) {
+      last.d += d;
+      last.to = b;
+    } else {
+      legs.add(_Leg(turn, d, b, edge.note, !edge.accessible));
+    }
+  }
+  for (final leg in legs) {
+    final d = leg.d.round();
+    final lead = leg.turn == null ? 'Walk $d m' : leg.turn == 'Continue straight' ? 'Continue straight for $d m' : '${leg.turn} and walk $d m';
+    final via = leg.note != null ? ' along the ${leg.note}' : '';
+    final b = leg.to;
+    final to = isShapePoint(b.label, landmark: b.landmark, buildingId: b.buildingId) ? '' : ' to ${b.label}${b.landmark != null ? ' (${b.landmark})' : ''}';
+    steps.add(RouteStep(b.id, '$lead$via$to${leg.steps ? ' - includes steps' : ''}.', d));
   }
   final end = nodes[ids.last]!;
   steps.add(RouteStep(end.id, 'You have arrived at ${end.label}.', 0));

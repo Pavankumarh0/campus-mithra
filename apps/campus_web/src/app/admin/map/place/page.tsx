@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { AdvancedMarker, useMapsLibrary } from '@vis.gl/react-google-maps';
-import { ArrowLeft, Building2, Link2, MapPin, Move, Plus, Save, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Building2, Check, Link2, MapPin, Move, Plus, Save, Search, Trash2 } from 'lucide-react';
 import { GoogleCampusMap, MapsProvider } from '@/components/GoogleCampusMap';
 import { ClearCampusMap } from '@/components/LoadBietCampus';
 import { Badge, Button, ErrorBox, Field, Notice, PageHeader, Spinner, Tabs, cx } from '@/components/ui';
@@ -13,7 +13,7 @@ import { getCampusMap, type Building } from '@/lib/data';
 import { publicEnv } from '@/lib/env';
 import { friendlyError } from '@/lib/errors';
 import type { GeoRef, PlanPoint } from '@/lib/geo';
-import { findRoute, type CampusMap as MapData, type MapNode } from '@/lib/navigation';
+import { findRoute, type CampusMap as MapData, type MapEdge, type MapNode } from '@/lib/navigation';
 import { useAsync } from '@/lib/useAsync';
 
 // Places the campus plan on Google's satellite map: find the campus, align
@@ -23,6 +23,8 @@ import { useAsync } from '@/lib/useAsync';
 
 type Mode = 'move' | 'building' | 'point' | 'connect';
 const BLANK: MapData = { name: 'Campus', width: 1000, height: 1000, metersPerUnit: 0.5, backgroundUrl: null, nodes: [], edges: [], isSample: false };
+/** A click this close (metres) to a point or a road joins it instead of starting a new one. */
+const SNAP_M = 8;
 const newId = (prefix: string, taken: Set<string>) => {
   let id = `${prefix}-${Date.now().toString(36)}`;
   while (taken.has(id)) id += 'x';
@@ -57,6 +59,7 @@ function Placement() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [roadName, setRoadName] = useState('');
 
   useEffect(() => {
     if (loaded.data && !map) {
@@ -81,20 +84,49 @@ function Placement() {
     return n ? [{ x: n.x, y: n.y }] : [];
   }) ?? null;
 
-  function addNode(p: PlanPoint, label = 'Path point'): string {
-    const id = newId('n', nodeIds);
-    const node: MapNode = { id, x: Math.round(p.x), y: Math.round(p.y), label, landmark: null, buildingId: null };
-    const edges = sel?.kind === 'node' && mode === 'point'
-      ? [...map!.edges, { id: `e-${sel.id}-${id}`, from: sel.id, to: id, accessible: true, note: null }]
-      : map!.edges;
-    touch({ ...map!, nodes: [...map!.nodes, node], edges });
-    return id;
+  const roadEdge = (from: string, to: string): MapEdge =>
+    ({ id: `e-${from}-${to}`.slice(0, 80), from, to, accessible: true, note: roadName.trim() || null });
+  const joined = (edges: MapEdge[], a: string, b: string) => edges.some((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a));
+
+  /* Draw road: each click continues the road from the selected point. A click
+     on or near an existing point joins it; a click on an existing road splits
+     it there, so roads meet at real junctions. */
+  function drawRoad(p: PlanPoint) {
+    const m = map!;
+    const snap = SNAP_M / m.metersPerUnit;
+    const prev = sel?.kind === 'node' ? sel.id : null;
+    let nodes = m.nodes, edges = m.edges, id: string;
+    const near = m.nodes.map((n) => ({ n, d: Math.hypot(n.x - p.x, n.y - p.y) })).sort((a, b) => a.d - b.d)[0];
+    if (near && near.d <= snap) {
+      id = near.n.id;
+    } else {
+      // Closest point on any road.
+      let hit: { e: MapEdge; x: number; y: number; d: number } | null = null;
+      for (const e of m.edges) {
+        const a = m.nodes.find((n) => n.id === e.from), b = m.nodes.find((n) => n.id === e.to);
+        if (!a || !b) continue;
+        const vx = b.x - a.x, vy = b.y - a.y, len2 = vx * vx + vy * vy;
+        const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / len2)) : 0;
+        const x = a.x + t * vx, y = a.y + t * vy, d = Math.hypot(p.x - x, p.y - y);
+        if (d <= snap && (!hit || d < hit.d)) hit = { e, x, y, d };
+      }
+      id = newId('n', nodeIds);
+      const at = hit ? { x: hit.x, y: hit.y } : p;
+      nodes = [...nodes, { id, x: Math.round(at.x), y: Math.round(at.y), label: 'Path point', landmark: null, buildingId: null }];
+      if (hit) {
+        const { e } = hit;
+        edges = [...edges.filter((x) => x.id !== e.id),
+          { ...e, id: `${e.id}-a`.slice(0, 80), to: id }, { ...e, id: `${e.id}-b`.slice(0, 80), from: id }];
+      }
+    }
+    if (prev && prev !== id && !joined(edges, prev, id)) edges = [...edges, roadEdge(prev, id)];
+    touch({ ...m, nodes, edges });
+    setSel({ kind: 'node', id });
   }
 
   function mapClick(p: PlanPoint) {
     if (mode === 'point') {
-      const id = addNode(p);
-      setSel({ kind: 'node', id });
+      drawRoad(p);
     } else if (mode === 'building') {
       const w = Math.round(30 / map!.metersPerUnit), h = Math.round(20 / map!.metersPerUnit);   // 30 m x 20 m to start
       const id = newId('building', new Set(buildings.map((b) => b.id)));
@@ -113,6 +145,11 @@ function Placement() {
   }
 
   function nodeClick(id: string) {
+    if (mode === 'point') {
+      if (sel?.kind === 'node' && sel.id !== id && !joined(map!.edges, sel.id, id)) touch({ ...map!, edges: [...map!.edges, roadEdge(sel.id, id)] });
+      setSel({ kind: 'node', id });
+      return;
+    }
     if (mode === 'connect') {
       if (!connectFrom) { setConnectFrom(id); return; }
       if (connectFrom !== id && !map!.edges.some((e) => (e.from === connectFrom && e.to === id) || (e.from === id && e.to === connectFrom))) {
@@ -166,15 +203,23 @@ function Placement() {
             <Tabs<Mode> value={mode} onChange={(m) => { setMode(m); setConnectFrom(null); }} tabs={[
               { value: 'move', label: <span className="inline-flex items-center gap-1.5"><Move className="h-3.5 w-3.5" /> Move</span> },
               { value: 'building', label: <span className="inline-flex items-center gap-1.5"><Building2 className="h-3.5 w-3.5" /> Add building</span> },
-              { value: 'point', label: <span className="inline-flex items-center gap-1.5"><Plus className="h-3.5 w-3.5" /> Add path</span> },
+              { value: 'point', label: <span className="inline-flex items-center gap-1.5"><Plus className="h-3.5 w-3.5" /> Draw road</span> },
               { value: 'connect', label: <span className="inline-flex items-center gap-1.5"><Link2 className="h-3.5 w-3.5" /> Connect</span> },
             ]} />
             <p className="text-sm text-slate-600">
               {mode === 'move' && 'Drag building labels and path points onto the satellite image. Drag the yellow anchor to move everything together.'}
               {mode === 'building' && 'Click where a building stands. Then give it its name and size on the right.'}
-              {mode === 'point' && 'Click along a walkway. Each new point joins the selected point, letting you trace the path in order.'}
+              {mode === 'point' && 'Click along the middle of the road, with a point at every bend and junction, so the route line covers the whole road. Clicking on an existing point or road joins it. Start a road at a building entrance so the route reaches the door.'}
               {mode === 'connect' && (connectFrom ? 'Click the next point to add a walkway segment. Keep clicking to continue the route.' : 'Click the route start, then click each next path point in order.')}
             </p>
+            {mode === 'point' && (
+              <div className="flex flex-wrap items-end gap-3">
+                <Field label="Road name (optional)" htmlFor="road-name" hint='Directions say "along the Main road".'>
+                  <input id="road-name" className="input w-56" value={roadName} placeholder="Main road" onChange={(e) => setRoadName(e.target.value)} />
+                </Field>
+                <Button variant="secondary" size="sm" disabled={!sel} onClick={() => setSel(null)}><Check className="h-4 w-4" /> Finish road</Button>
+              </div>
+            )}
             <div className="card overflow-hidden p-2">
               <GoogleCampusMap map={{ ...map, geo }} buildings={buildings} editable={mode === 'move'} showNodes routePoints={routePoints}
                 selectedId={sel?.id ?? connectFrom} onMapClick={mode === 'building' || mode === 'point' ? mapClick : undefined}
