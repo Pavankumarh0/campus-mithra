@@ -15,5 +15,5 @@ function Route() {
   const params = useSearchParams();
   const link = parseCampusPath('/campus/route', `?${params.toString()}`);
   if (!link) return <div className="p-4"><UnknownDestination what="route" /></div>;
-  return <NavigateView initialFrom={link.from ?? ''} initialTo={link.to ?? ''} />;
+  return <NavigateView initialFrom={link.from ?? ''} initialTo={link.to ?? ''} initialQuery={link.q ?? ''} />;
 }

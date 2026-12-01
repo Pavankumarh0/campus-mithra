@@ -66,7 +66,7 @@ function FitCampus({ map, focus, fit, nav, heading }: { map: GeoCampusMap; focus
 
 export function GoogleCampusMap({
   map, buildings, routePoints, markers = [], me, followMe = false, highlightBuildingIds = [], selectedId,
-  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children, nav = false, heading = null,
+  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children, nav = false, heading = null, fitTo = null,
 }: {
   map: GeoCampusMap;
   buildings: Building[];
@@ -90,6 +90,8 @@ export function GoogleCampusMap({
   nav?: boolean;
   /** Direction of travel in degrees from north (navigation camera and arrow). */
   heading?: number | null;
+  /** Frame the camera on these points (with some room around them) instead of the whole campus. */
+  fitTo?: PlanPoint[] | null;
 }) {
   const nodes = useMemo(() => new globalThis.Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
   const walkways = useMemo(() => map.edges.flatMap((e) => {
@@ -97,6 +99,12 @@ export function GoogleCampusMap({
     return a && b ? [{ e, path: [toLatLng(map, a), toLatLng(map, b)] }] : [];
   }), [map, nodes]);
   const route = useMemo(() => routePoints?.map((p) => toLatLng(map, p)) ?? null, [map, routePoints]);
+  const fitBox = useMemo(() => {
+    if (!fitTo?.length) return null;
+    const m = 60 / map.metersPerUnit;   // 60 m around the places
+    const xs = fitTo.map((p) => p.x), ys = fitTo.map((p) => p.y);
+    return [toLatLng(map, { x: Math.min(...xs) - m, y: Math.min(...ys) - m }), toLatLng(map, { x: Math.max(...xs) + m, y: Math.max(...ys) + m })];
+  }, [map, fitTo]);
   const fromMouse = (e: MapMouseEvent | google.maps.MapMouseEvent) => {
     const ll = 'detail' in e ? e.detail.latLng : e.latLng?.toJSON();
     return ll ? toPlan(map, ll) : null;
@@ -119,7 +127,7 @@ export function GoogleCampusMap({
           onClick={onMapClick ? (e) => { const p = fromMouse(e); if (p) onMapClick(p); } : undefined}
           style={{ width: '100%', height: '100%' }}
         >
-          <FitCampus map={map} focus={followMe && me ? { lat: me.lat, lng: me.lng } : null} fit={nav ? route : null} nav={nav} heading={heading} />
+          <FitCampus map={map} focus={followMe && me ? { lat: me.lat, lng: me.lng } : null} fit={nav ? route : fitBox} nav={nav} heading={heading} />
 
           {walkways.map(({ e, path }) => (
             <Polyline key={e.id} path={path} strokeColor={e.accessible === false ? '#f6a28f' : '#f7f0e3'} strokeOpacity={0.9}

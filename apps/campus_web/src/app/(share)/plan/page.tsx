@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, Circle, MapPin, Package, ShieldCheck, Phone } from 'lucide-react';
 import { EmptyState, PageHeader, Skeleton, cx } from '@/components/ui';
 import { decodePlan, stops, toBring, type SharedPlan } from '@/lib/plan-link';
+import { NavigateLink, PlanMap, usePlanPlaces } from '@/components/PlanMap';
 
 // Opened from the kiosk's QR code: /plan#<data>. The plan is inside the link;
 // ticks are kept on this phone only.
@@ -41,24 +42,46 @@ export default function PlanPage() {
       body="Scan the QR code on the Campus Mithra kiosk again, or ask the kiosk for a new plan." /></div>;
   }
 
-  if (plan.kind === 'answer') {
+  if (plan.kind === 'answer') return <Answer plan={plan} />;
+
+  return <Journey plan={plan} done={done} toggle={toggle} />;
+}
+
+function Answer({ plan }: { plan: SharedPlan }) {
+  // Only questions about a place get its map ("where is the canteen", "how do I reach the library").
+  const asksWay = /\b(where|way|directions?|route|reach|locat\w*|maps?|navigate|go to|get to|find)\b/i.test(plan.title);
+  const { places } = usePlanPlaces(asksWay ? [plan.title] : []);
+  const place = places[0] ?? null;
     return (
       <div className="mx-auto max-w-2xl space-y-4">
         <PageHeader eyebrow="From the campus kiosk" title={plan.title} />
         <div className="card p-5 text-lg leading-relaxed">{plan.answer}</div>
+        {place && (
+          <>
+            <PlanMap places={[place]} />
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-white p-4">
+              <p className="font-semibold">{place.name}</p>
+              <NavigateLink place={place} name={place.name} />
+            </div>
+          </>
+        )}
         {plan.sources.length > 0 && <p className="text-sm text-slate-600">From: {plan.sources.join(', ')}</p>}
         <Footer />
       </div>
     );
-  }
+}
 
+function Journey({ plan, done, toggle }: { plan: SharedPlan; done: number[]; toggle: (i: number) => void }) {
   const groups = stops(plan.steps);
+  const { places, find } = usePlanPlaces(groups.map((g) => g.where));
   const bring = toBring(plan.steps);
   const finished = done.length >= plan.steps.length;
   return (
     <div className="mx-auto max-w-2xl space-y-5">
       <PageHeader eyebrow="Your campus journey" title={plan.title} subtitle={plan.summary} />
       <p className="text-sm font-semibold">{done.length} of {plan.steps.length} done · {groups.length} stop{groups.length === 1 ? '' : 's'}</p>
+
+      <PlanMap places={places} />
 
       {bring.length > 0 && (
         <section className="card p-5">
@@ -72,7 +95,8 @@ export default function PlanPage() {
           <li key={n} className="card p-5">
             <div className="flex items-center gap-3">
               <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full border-2 border-ink bg-sun font-extrabold">{n + 1}</span>
-              <h2 className="flex items-center gap-1.5 text-lg font-bold"><MapPin className="h-4 w-4" aria-hidden />{g.where || 'Next'}</h2>
+              <h2 className="flex flex-1 items-center gap-1.5 text-lg font-bold"><MapPin className="h-4 w-4" aria-hidden />{g.where || 'Next'}</h2>
+              {g.where && <NavigateLink place={find(g.where)} name={g.where} />}
             </div>
             <ul className="mt-3 space-y-3">
               {g.steps.map(({ index, step }) => {

@@ -7,6 +7,7 @@ import type { DeepLinkType } from './constants';
 //   <site>/campus/club/<id>
 //   <site>/campus/notice/<id>
 //   <site>/campus/route?from=<placeId>&to=<placeId>
+//   <site>/campus/route?q=<place name>      the place found by name (kiosk plans)
 // The same path opens the matching screen in the mobile app (App Links /
 // Universal Links) and a useful page on the website otherwise. The Flutter
 // app parses it with lib/core/deep_links.dart.
@@ -19,6 +20,8 @@ export interface CampusLink {
   id?: string;
   from?: string;
   to?: string;
+  /** Route only: the destination by name, when the link has no id. */
+  q?: string;
 }
 
 export function isValidId(id: string | null | undefined): id is string {
@@ -30,6 +33,7 @@ export function campusPath(link: CampusLink): string {
     const q = new URLSearchParams();
     if (link.from) q.set('from', link.from);
     if (link.to) q.set('to', link.to);
+    if (link.q) q.set('q', link.q);
     const s = q.toString();
     return `/campus/route${s ? `?${s}` : ''}`;
   }
@@ -52,8 +56,10 @@ export function parseCampusPath(pathname: string, search = ''): CampusLink | nul
     const q = new URLSearchParams(search);
     const from = q.get('from') ?? undefined;
     const to = q.get('to') ?? undefined;
-    if ((from && !isValidId(from)) || !isValidId(to)) return null;
-    return { type, from, to };
+    const name = q.get('q')?.trim().slice(0, 100) || undefined;
+    if (from && !isValidId(from)) return null;
+    if (to ? !isValidId(to) : !name) return null;
+    return name && !to ? { type, from, q: name } : { type, from, to };
   }
   if (parts.length !== 3 || !isValidId(parts[2])) return null;
   return { type, id: parts[2] };

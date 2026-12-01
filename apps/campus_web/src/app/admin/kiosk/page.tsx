@@ -6,7 +6,7 @@ import { apiFetch, useAuth } from '@/components/AuthProvider';
 import { Badge, Button, ErrorBox, Field, Modal, Notice, PageHeader, Spinner } from '@/components/ui';
 import { C } from '@/lib/constants';
 import { listKioskConfigs, saveKioskConfig, type KioskConfig } from '@/lib/admin-data';
-import { listPlaces } from '@/lib/data';
+import { listBuildings, listPlaces } from '@/lib/data';
 import { publicEnv } from '@/lib/env';
 import { friendlyError } from '@/lib/errors';
 import { formatDateTime } from '@/lib/format';
@@ -22,6 +22,7 @@ export default function KioskAdmin() {
   const { idToken } = useAuth();
   const configs = useAsync(() => listKioskConfigs(), []);
   const places = useAsync(() => listPlaces(), []);
+  const buildings = useAsync(() => listBuildings(), []);
   const devices = useAsync(() => apiFetch<{ devices: Device[] }>(idToken, '/api/admin/kiosk-devices').then((r) => r.devices), []);
   const [c, setC] = useState<KioskConfig | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,8 +63,19 @@ export default function KioskAdmin() {
               )}
               <Field label="Name" htmlFor="k-name"><input id="k-name" className="input" value={c.name} onChange={(e) => setC({ ...c, name: e.target.value })} /></Field>
               <Field label="Where the kiosk stands" htmlFor="k-loc" hint="Directions on the kiosk start here.">
-                <select id="k-loc" className="input" value={c.locationId ?? ''} onChange={(e) => setC({ ...c, locationId: e.target.value || null })}>
-                  <option value="">-</option>{places.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {/* A room from the directory, or a building's entrance (e.g. the main gate). */}
+                <select id="k-loc" className="input"
+                  value={c.locationId ?? (buildings.data?.find((b) => b.entranceNodeId && b.entranceNodeId === c.navNodeId) ? `b:${buildings.data!.find((b) => b.entranceNodeId === c.navNodeId)!.id}` : '')}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v.startsWith('b:')) {
+                      const b = buildings.data?.find((x) => x.id === v.slice(2));
+                      setC({ ...c, locationId: null, navNodeId: b?.entranceNodeId ?? null });
+                    } else setC({ ...c, locationId: v || null });
+                  }}>
+                  <option value="">-</option>
+                  {!!buildings.data?.length && <optgroup label="Buildings and gates">{buildings.data.filter((b) => b.entranceNodeId).map((b) => <option key={b.id} value={`b:${b.id}`}>{b.name}</option>)}</optgroup>}
+                  {!!places.data?.length && <optgroup label="Rooms and places">{places.data.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</optgroup>}
                 </select>
               </Field>
               <Field label="Welcome text" htmlFor="k-welcome" hint="ASCII only on the kiosk screen; other characters are dropped."><textarea id="k-welcome" className="input" rows={3} maxLength={280} value={c.welcomeText} onChange={(e) => setC({ ...c, welcomeText: e.target.value })} /></Field>

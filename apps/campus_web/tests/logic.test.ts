@@ -316,3 +316,25 @@ describe('roads traced with many points', () => {
     expect(r.nodeIds).toEqual(['g', 's1', 's2', 's3', 'l']);   // the line still follows every point
   });
 });
+
+describe('places named in kiosk links and plans', async () => {
+  const { matchPlace } = await import('@/lib/place-match');
+  const places = [
+    { id: 'canteen', name: 'Canteen' }, { id: 'lib', name: 'Central Library BIET' }, { id: 'cse', name: 'Computer Science and Engineering (Data Science)', code: 'CSE DS' },
+    { id: 'admin', name: 'BIET Administration Block' }, { id: 'cricket', name: 'BIET Cricket Ground' },
+  ];
+  it('finds the place a question or plan stop names', () => {
+    expect(matchPlace(places, 'Where is the canteen?')?.id).toBe('canteen');
+    expect(matchPlace(places, 'library')?.id).toBe('lib');
+    expect(matchPlace(places, 'CSE data science block')?.id).toBe('cse');
+    expect(matchPlace(places, 'Administration office')?.id).toBe('admin');
+    expect(matchPlace(places, 'cricket grounds')?.id).toBe('cricket');
+    expect(matchPlace(places, 'the college')).toBeNull();
+  });
+  it('route links can name the place', () => {
+    expect(parseCampusPath('/campus/route', '?q=canteen')).toEqual({ type: 'route', from: undefined, q: 'canteen' });
+    expect(parseCampusPath('/campus/route', '?from=__me&to=lib')).toEqual({ type: 'route', from: '__me', to: 'lib' });
+    expect(parseCampusPath('/campus/route', '')).toBeNull();
+    expect(campusPath({ type: 'route', q: 'Central Library' })).toBe('/campus/route?q=Central+Library');
+  });
+});

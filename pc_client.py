@@ -1060,10 +1060,20 @@ def ask_campus_platform(server, question, language="en", style="mixed"):
                 matches = api.search(target)
                 place = next((item for item in matches if item.get("kind") in {"location", "building"}), None)
                 if place:
-                    route = api.directions(place["id"])
-                    qr = route.get("qrUrl")
-                    qr_label = f"{route['destination']['name']}: {route.get('distanceM')} m, about {route.get('minutes')} min walk"
-                    context.append({"source": "campus_map.md", "title": route["destination"]["name"], "text": route_evidence(route)})
+                    try:
+                        route = api.directions(place["id"])
+                        qr = route.get("qrUrl")
+                        qr_label = f"{route['destination']['name']}: {route.get('distanceM')} m, about {route.get('minutes')} min walk"
+                        context.append({"source": "campus_map.md", "title": route["destination"]["name"], "text": route_evidence(route)})
+                    except Exception as exc:
+                        # No route from the kiosk (its map position is missing or the
+                        # place is not joined to the paths): the phone can still
+                        # navigate there from its own GPS position.
+                        print(f"           (no kiosk route to {place.get('name')}: {exc})")
+                        qr = f"{SITE_URL}/campus/route?from=__me&to={place['id']}"
+                        qr_label = f"Map to {place.get('name') or target}"
+                        context.append({"source": "campus_map.md", "title": place.get("name") or target,
+                                        "text": f"{place.get('name') or target} is on the campus map. Scan the QR code for live walking directions on your phone."})
         if not context and not map_intent:
             # Search across published directory, clubs, events, and notices for
             # every question, including maintenance and office-service queries.

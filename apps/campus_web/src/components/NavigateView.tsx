@@ -13,6 +13,7 @@ import { toLatLng, toPlan, type PlanPoint } from '@/lib/geo';
 import { progress, routeFromPosition, type Plan } from '@/lib/liveNav';
 import { findRoute } from '@/lib/navigation';
 import { useLivePosition } from '@/lib/useLivePosition';
+import { matchPlace } from '@/lib/place-match';
 
 // Opened from a kiosk route QR: a full-screen map with a route overview, and
 // "Start" for turn-by-turn directions from the phone's own GPS, laid out like
@@ -54,7 +55,7 @@ function headingAlong(map: Parameters<typeof toLatLng>[0], points: PlanPoint[], 
 const arrival = (minutes: number) =>
   new Date(Date.now() + minutes * 60_000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-export function NavigateView({ initialFrom = '', initialTo = '' }: { initialFrom?: string; initialTo?: string }) {
+export function NavigateView({ initialFrom = '', initialTo = '', initialQuery = '' }: { initialFrom?: string; initialTo?: string; initialQuery?: string }) {
   const campus = useCampus();
   const [from, setFrom] = useState(initialFrom);
   const [to, setTo] = useState(initialTo);
@@ -88,13 +89,23 @@ export function NavigateView({ initialFrom = '', initialTo = '' }: { initialFrom
   }, [map, here, toOpt, stepFree, plan, prog?.offRoute]);
   const live = navigating && plan?.status === 'ok' ? plan.live : null;
 
+  // A link that names the place ("?q=canteen"): find it on the map.
+  const [unmatched, setUnmatched] = useState(false);
+  const queried = useRef(false);
+  useEffect(() => {
+    if (queried.current || !campus.data || initialTo || !initialQuery) return;
+    queried.current = true;
+    const hit = matchPlace(campus.data.options, initialQuery);
+    if (hit) setTo(hit.id); else setUnmatched(true);
+  }, [campus.data, initialTo, initialQuery]);
+
   // Like a phone maps app: a shared route starts from where you are, at once.
   useEffect(() => {
-    if (autoStarted.current || !map?.geo || !initialTo) return;
+    if (autoStarted.current || !map?.geo || !to || !(initialTo || initialQuery)) return;
     autoStarted.current = true;
     setBeforeStart(initialFrom);
     setFrom(MY_LOCATION);
-  }, [map, initialTo, initialFrom]);
+  }, [map, to, initialTo, initialQuery, initialFrom]);
   const heading = map?.geo && live && here ? headingAlong({ ...map, geo: map.geo }, live.points, here) : null;
 
   if (campus.loading) return <div className="grid h-dvh place-items-center bg-slate-100"><Spinner label="Loading the campus map" /></div>;
@@ -243,6 +254,7 @@ export function NavigateView({ initialFrom = '', initialTo = '' }: { initialFrom
               ) : null}
             </div>
 
+            {unmatched && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">&quot;{initialQuery}&quot; is not on the campus map yet. Tap the top card to choose a place.</p>}
             {status && <p className="mt-3 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{position.status === 'asking' && <Spinner label="" />}{status}</p>}
             {weakGps && <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-amber-700"><LocateFixed className="h-3.5 w-3.5" aria-hidden /> Weak GPS signal (within {position.fix!.accuracyM} m). Step outside or wait a moment.</p>}
             {navigating && prog?.offRoute && <p className="mt-2 text-sm font-semibold text-amber-700">Re-routing...</p>}
