@@ -2,15 +2,20 @@
 //   https://<site>/campus/<type>/<id>        type = location | building | event | club | notice
 //   https://<site>/campus/route?from=<id>&to=<id>
 //   campusmithra://campus/<type>/<id>         the same, as a custom scheme
+//   https://<site>/plan#<data>               a kiosk plan or answer (data in the link)
 // Mirrors apps/campus_web/src/lib/deeplinks.ts.
 
 final _id = RegExp(r'^[A-Za-z0-9_-]{1,100}$');
 
+final _planData = RegExp(r'^[A-Za-z0-9_-]{8,2000}$');
+
 bool isValidId(String? id) => id != null && _id.hasMatch(id);
 
 class CampusLink {
-  const CampusLink(this.type, {this.id, this.from, this.to});
+  const CampusLink(this.type, {this.id, this.from, this.to, this.data});
   final String type;
+  /// type 'plan': the packed plan from the URL fragment.
+  final String? data;
   final String? id;
   final String? from;
   final String? to;
@@ -22,18 +27,19 @@ class CampusLink {
         'event' => '/event/$id',
         'club' => '/club/$id',
         'notice' => '/notice/$id',
+        'plan' => Uri(path: '/plan', queryParameters: {'d': data!}).toString(),
         _ => Uri(path: '/map', queryParameters: {'from': ?from, 'to': to!}).toString(),
       };
 
-  String webPath() => type == 'route'
+  String webPath() => type == 'plan' ? '/plan#$data' : type == 'route'
       ? Uri(path: '/campus/route', queryParameters: {'from': ?from, 'to': to!}).toString()
       : '/campus/$type/$id';
 
   @override
   bool operator ==(Object other) =>
-      other is CampusLink && other.type == type && other.id == id && other.from == from && other.to == to;
+      other is CampusLink && other.type == type && other.id == id && other.from == from && other.to == to && other.data == data;
   @override
-  int get hashCode => Object.hash(type, id, from, to);
+  int get hashCode => Object.hash(type, id, from, to, data);
   @override
   String toString() => 'CampusLink($type, id: $id, from: $from, to: $to)';
 }
@@ -49,6 +55,10 @@ CampusLink? parseCampusUri(Uri uri, {String? siteHost}) {
   } else if (uri.scheme == 'https' || uri.scheme == 'http') {
     if (siteHost != null && uri.host != siteHost) return null;
     final s = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (s.length == 1 && s.first == 'plan') {
+      final data = uri.fragment.trim();
+      return _planData.hasMatch(data) ? CampusLink('plan', data: data) : null;
+    }
     if (s.isEmpty || s.first != 'campus') return null;
     segments = s.sublist(1);
   } else {

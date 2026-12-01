@@ -11,6 +11,7 @@ import 'screens/home_screen.dart';
 import 'screens/map_screens.dart';
 import 'screens/profile_screens.dart';
 import 'screens/people_screen.dart';
+import 'screens/plan_screen.dart';
 import 'screens/quiz_screen.dart';
 import 'screens/report_screens.dart';
 import 'screens/scan_screen.dart';
@@ -72,6 +73,7 @@ GoRouter buildRouter() => GoRouter(
     GoRoute(path: '/register', builder: (_, _) => const RegisterScreen()),
     GoRoute(path: '/directory', builder: (_, _) => const DirectoryScreen()),
     GoRoute(path: '/scan', builder: (_, _) => const ScanScreen()),
+    GoRoute(path: '/plan', builder: (_, s) => PlanScreen(data: s.uri.queryParameters['d'] ?? '')),
     GoRoute(path: '/people', builder: (_, _) => const FindPeopleScreen()),
     GoRoute(path: '/quiz', builder: (_, _) => const CampusIqScreen()),
     GoRoute(

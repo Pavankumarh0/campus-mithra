@@ -53,6 +53,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="${campusAppLinkHost}" android:pathPrefix="/campus/" />
+                <data android:scheme="https" android:host="${campusAppLinkHost}" android:path="/plan" />
             </intent-filter>
             <!-- campusmithra://campus/... from the website's "Open in app" button. -->
             <intent-filter>

@@ -57,10 +57,6 @@ class MapScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final repo = AppScope.of(context).repo;
     return Scaffold(
-        appBar: AppBar(
-          title: const Text('Campus map'),
-          actions: [IconButton(tooltip: 'Search places', icon: const Icon(Icons.search), onPressed: () => context.push('/directory'))],
-        ),
         body: AsyncView<CampusData>(
           load: () => loadCampus(repo),
           builder: (context, data, _) => data.map == null
@@ -181,105 +177,306 @@ class _RoutePlannerState extends State<RoutePlanner> {
     return null;
   }
 
+  // --- full-screen navigation layout (like a phone maps app) -------------------
+  bool _editing = false;
+  String? _beforeStart;
+  static const _green = Color(0xFF0B7A4B);
+  static const _blue = Color(0xFF1A73E8);
+
+  static IconData _turnIcon(String text, {bool arrive = false}) {
+    final t = text.toLowerCase();
+    if (arrive || t.contains('arrived')) return Icons.place;
+    if (t.contains('turn around')) return Icons.u_turn_left;
+    if (t.contains('bear left')) return Icons.turn_slight_left;
+    if (t.contains('bear right')) return Icons.turn_slight_right;
+    if (t.contains('left')) return Icons.turn_left;
+    if (t.contains('right')) return Icons.turn_right;
+    if (t.startsWith('start')) return Icons.navigation;
+    return Icons.straight;
+  }
+
+  void _start() {
+    _beforeStart = _from;
+    _editing = false;
+    _choose(() => _from = myLocation);
+  }
+
+  void _exit() => _choose(() => _from = _beforeStart == myLocation ? null : _beforeStart);
+
+  String _arrival(int minutes) => TimeOfDay.fromDateTime(DateTime.now().add(Duration(minutes: minutes))).format(context);
+
   @override
   Widget build(BuildContext context) {
     final map = widget.data.map!;
     final from = _dest(_from), to = _dest(_to);
+    final navigating = _from == myLocation && map.geo != null;
     final route = from != null && to != null ? findRoute(map, from.nodeId, to.nodeId, accessibleOnly: _stepFree) : null;
     final live = _liveWanted && _plan?.status == PlanStatus.ok ? _plan!.live : null;
     final here = _liveWanted ? _here : null;
     final prog = live != null && here != null ? progress(map, live, here) : null;
     final satellite = googleMapsEnabled && map.geo != null && _satellite;
-    final routePoints = live?.points ?? route?.nodeIds.map((id) => PlanPoint(map.node(id)!.x, map.node(id)!.y)).toList();
+    final routePoints = live?.points ?? (navigating ? null : route?.nodeIds.map((id) => PlanPoint(map.node(id)!.x, map.node(id)!.y)).toList());
     final stale = (widget.initialTo != null && to == null && _to == null) || (widget.initialFrom != null && from == null && _from == null);
-    return ListView(padding: const EdgeInsets.all(16), children: [
+    final arrived = _plan?.status == PlanStatus.arrived || (prog?.arrived ?? false);
+
+    // Green banner while navigating.
+    Widget? banner;
+    if (navigating && prog != null && !arrived) {
+      final m = RegExp(r'^In (\d+) m, (.*)$').firstMatch(prog.next);
+      final rest = (m?.group(2) ?? prog.next).replaceFirst(RegExp(r' now$'), '');
+      final words = rest.isEmpty ? rest : rest[0].toUpperCase() + rest.substring(1);
+      banner = _Banner(icon: _turnIcon(rest), big: m != null ? '${m.group(1)} m' : words, small: m != null ? words : 'now');
+    } else if (navigating && arrived) {
+      banner = _Banner(icon: Icons.place, big: 'You have arrived', small: to?.name ?? '');
+    }
+
+    String? status;
+    if (navigating) {
+      status = switch (_gps) {
+        _Gps.asking => 'Finding your location... allow location access if asked.',
+        _Gps.denied => 'Location access is off for Campus Mithra. Allow it in your phone settings, or exit and follow the route overview.',
+        _Gps.disabled => 'Location is switched off on this phone. Turn it on to get live directions.',
+        _Gps.error => 'Your position is not available right now. Step outside or try again.',
+        _ => _plan == null && _gps == _Gps.tracking
+            ? 'Getting directions...'
+            : _plan?.status == PlanStatus.offCampus
+                ? 'You are about ${_plan!.distanceM} m from the nearest campus path. Directions start once you are on campus.'
+                : _plan?.status == PlanStatus.noRoute
+                    ? 'There is no mapped path from here to ${to?.name ?? 'there'} yet.'
+                    : null,
+      };
+    }
+    final accuracy = navigating ? _fix?.accuracy.round() : null;
+    final minutes = navigating ? prog?.minutes : route?.minutes;
+    final meters = navigating ? prog?.remainingM : route?.distanceM;
+    final steps = navigating ? (live?.route.steps ?? const <RouteStep>[]) : (route?.steps ?? const <RouteStep>[]);
+
+    final mapView = satellite
+        ? SatelliteCampusMap(
+            map: map,
+            buildings: widget.data.buildings,
+            routePoints: routePoints,
+            startNodeId: navigating ? null : from?.nodeId,
+            endNodeId: to?.nodeId,
+            highlightBuildingId: to?.buildingId,
+            showMyLocation: _gps == _Gps.tracking,
+            follow: live != null && _fix != null ? LatLngPoint(_fix!.latitude, _fix!.longitude) : null,
+            onBuildingTap: navigating ? null : (b) => _choose(() => _to = _known(b.id)),
+            nav: true,
+          )
+        : Container(
+            color: const Color(0xFFF3EDE2),
+            padding: const EdgeInsets.fromLTRB(6, 120, 6, 210),
+            child: CampusMapView(
+              map: map,
+              buildings: widget.data.buildings,
+              route: live == null && !navigating ? route : null,
+              startNodeId: navigating ? null : from?.nodeId,
+              endNodeId: to?.nodeId,
+              highlightBuildingId: to?.buildingId,
+              onBuildingTap: navigating ? null : (b) => _choose(() => _to = _known(b.id)),
+              me: here,
+              livePath: live?.points,
+            ),
+          );
+
+    final topCard = Material(
+      color: Colors.white,
+      elevation: 6,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () => setState(() => _editing = true),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+          child: Row(children: [
+            const Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.radio_button_unchecked, size: 14, color: Color(0xFF64748B)),
+              SizedBox(height: 8),
+              Icon(Icons.place, size: 16, color: Color(0xFFD93025)),
+            ]),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(from?.name ?? 'Choose a start', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFF475569))),
+                const SizedBox(height: 6),
+                Text(to?.name ?? 'Choose a destination', maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              ]),
+            ),
+            IconButton(tooltip: 'Search places', icon: const Icon(Icons.search), onPressed: () => context.push('/directory')),
+          ]),
+        ),
+      ),
+    );
+
+    final layers = googleMapsEnabled && map.geo != null
+        ? Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FloatingActionButton.small(
+                heroTag: 'layers',
+                backgroundColor: Colors.white,
+                foregroundColor: const Color(0xFF334155),
+                tooltip: _satellite ? 'Show the campus plan' : 'Show satellite',
+                onPressed: () => setState(() => _satellite = !_satellite),
+                child: Icon(_satellite ? Icons.map_outlined : Icons.satellite_alt),
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
+
+    Widget left;
+    if (arrived) {
+      left = const Text('You are here', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: _green));
+    } else if (minutes != null && meters != null) {
+      left = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text.rich(TextSpan(children: [
+          TextSpan(text: '$minutes min ', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: _green)),
+          TextSpan(text: '($meters m)', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: Color(0xFF64748B))),
+        ])),
+        Text('${navigating ? 'Arrive ${_arrival(minutes)}' : 'Walking'}${to != null ? ' · ${to.name}' : ''}',
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFF475569))),
+      ]);
+    } else {
+      left = Text(
+        to == null
+            ? 'Choose where you want to go.'
+            : from != null && route == null && !navigating
+                ? (_stepFree ? 'No step-free route is mapped here. Turn off step-free.' : 'These places are not connected on the campus map yet.')
+                : navigating
+                    ? 'Getting directions...'
+                    : 'Choose a starting place.',
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      );
+    }
+    final summary = Row(children: [
+      Expanded(child: left),
+      const SizedBox(width: 10),
+      if (navigating)
+        FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD93025), padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14)),
+          onPressed: _exit,
+          icon: const Icon(Icons.close),
+          label: const Text('Exit', style: TextStyle(fontWeight: FontWeight.w700)),
+        )
+      else if (map.geo != null && to != null)
+        FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: _blue, padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14)),
+          onPressed: _start,
+          icon: const Icon(Icons.navigation),
+          label: const Text('Start', style: TextStyle(fontWeight: FontWeight.w700)),
+        ),
+    ]);
+
+    final sheetChildren = <Widget>[
+      Center(
+        child: Container(width: 40, height: 5, margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(3))),
+      ),
       if (stale)
         const Padding(
-          padding: EdgeInsets.only(bottom: 12),
-          child: Text('That link points to a place that is no longer on the campus map. Choose a destination below.', style: TextStyle(color: Color(0xFFB45309))),
+          padding: EdgeInsets.only(bottom: 10),
+          child: Text('That link points to a place that is no longer on the campus map. Choose a destination.', style: TextStyle(color: Color(0xFFB45309))),
         ),
-      if (googleMapsEnabled && map.geo != null)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: SegmentedButton<bool>(
-            segments: const [ButtonSegment(value: true, label: Text('SATELLITE')), ButtonSegment(value: false, label: Text('CAMPUS PLAN'))],
-            selected: {_satellite},
-            onSelectionChanged: (v) => setState(() => _satellite = v.first),
-          ),
-        ),
-      Card(
-        clipBehavior: Clip.antiAlias,
-        child: satellite
-            ? SizedBox(
-                height: 420,
-                child: SatelliteCampusMap(
-                  map: map,
-                  buildings: widget.data.buildings,
-                  routePoints: routePoints,
-                  startNodeId: live == null ? from?.nodeId : null,
-                  endNodeId: to?.nodeId,
-                  highlightBuildingId: to?.buildingId,
-                  showMyLocation: _gps == _Gps.tracking,
-                  follow: live != null && _fix != null ? LatLngPoint(_fix!.latitude, _fix!.longitude) : null,
-                  onBuildingTap: (b) => _choose(() => _to = _known(b.id)),
-                ),
-              )
-            : Padding(
-                padding: const EdgeInsets.all(6),
-                child: CampusMapView(
-                  map: map,
-                  buildings: widget.data.buildings,
-                  route: live == null ? route : null,
-                  startNodeId: live == null ? from?.nodeId : null,
-                  endNodeId: to?.nodeId,
-                  highlightBuildingId: to?.buildingId,
-                  onBuildingTap: (b) => _choose(() => _to = _known(b.id)),
-                  me: here,
-                  livePath: live?.points,
-                ),
-              ),
-      ),
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(children: [
-          const Expanded(child: Text('Tap a building to make it your destination. Pinch to zoom.', style: TextStyle(fontSize: 12, color: Color(0xFF7B6E5A)))),
-          SampleBadge(show: map.isSample),
-        ]),
-      ),
-      _picker('From', _from, (v) => _choose(() => _from = v), live: map.geo != null),
-      if (map.geo != null && _from != myLocation)
+      if (_editing && !navigating) ...[
+        _picker('From', _from, (v) => _choose(() => _from = v)),
         Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: OutlinedButton.icon(
-              onPressed: () => _choose(() => _from = myLocation),
-              icon: const Icon(Icons.my_location, size: 18),
-              label: const Text('START FROM MY LOCATION'),
-            ),
+          child: IconButton(
+            tooltip: 'Swap start and destination',
+            icon: const Icon(Icons.swap_vert),
+            onPressed: () => _choose(() {
+              final t = _from;
+              _from = _to;
+              _to = t;
+            }),
           ),
         ),
-      Align(
-        child: IconButton(
-          tooltip: 'Swap start and destination',
-          icon: const Icon(Icons.swap_vert),
-          onPressed: _from == myLocation ? null : () => _choose(() { final t = _from; _from = _to; _to = t; }),
+        _picker('To', _to, (v) => _choose(() => _to = v)),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Step-free route only'),
+          secondary: const Icon(Icons.accessible),
+          value: _stepFree,
+          onChanged: (v) => _choose(() => _stepFree = v),
+        ),
+        FilledButton(style: FilledButton.styleFrom(backgroundColor: _blue), onPressed: () => setState(() => _editing = false), child: const Text('Done')),
+      ] else ...[
+        summary,
+        if (status != null)
+          Container(
+            margin: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: const Color(0xFFFFFBEB), borderRadius: BorderRadius.circular(12)),
+            child: Text(status, style: const TextStyle(color: Color(0xFF78350F))),
+          ),
+        if (accuracy != null && accuracy > 35)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text('Weak GPS signal (within $accuracy m). Step outside or wait a moment.',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFB45309))),
+          ),
+        if (prog?.offRoute ?? false)
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('Re-routing...', style: TextStyle(fontWeight: FontWeight.w600, color: Color(0xFFB45309)))),
+        if (!navigating && map.geo == null && to != null)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('Live GPS directions start once the campus map is placed on Google Maps. Follow the steps below.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+          ),
+        if (steps.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Text('Steps (${steps.length})', style: const TextStyle(fontWeight: FontWeight.w700)),
+          for (var i = 0; i < steps.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(_turnIcon(steps[i].text, arrive: i == steps.length - 1), size: 22, color: const Color(0xFF334155)),
+                const SizedBox(width: 12),
+                Expanded(child: Text(steps[i].text)),
+                if (steps[i].distanceM > 0) Text('${steps[i].distanceM} m', style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+              ]),
+            ),
+        ],
+        if (navigating)
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: Text('Your location stays on this phone. Campus Mithra does not store it.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+          ),
+      ],
+    ];
+
+    return Stack(children: [
+      Positioned.fill(child: mapView),
+      Positioned(
+        top: 0,
+        left: 0,
+        right: 0,
+        child: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (banner != null) Semantics(liveRegion: true, child: banner) else if (!navigating) topCard,
+              layers,
+            ]),
+          ),
         ),
       ),
-      _picker('To', _to, (v) => _choose(() => _to = v)),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Step-free route only'),
-        secondary: const Icon(Icons.accessible),
-        value: _stepFree,
-        onChanged: (v) => _choose(() => _stepFree = v),
+      DraggableScrollableSheet(
+        key: ValueKey(_editing),
+        initialChildSize: _editing ? 0.6 : 0.26,
+        minChildSize: 0.14,
+        maxChildSize: 0.88,
+        builder: (context, scroll) => Material(
+          color: Colors.white,
+          elevation: 16,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: ListView(controller: scroll, padding: const EdgeInsets.fromLTRB(20, 8, 20, 24), children: sheetChildren),
+        ),
       ),
-      if (_from == myLocation) _LiveCard(toName: to?.name, gps: _gps, accuracyM: _fix?.accuracy.round(), plan: _plan, progress: prog,
-          onStop: () => _choose(() => _from = null)),
-      if (from != null && to != null && route == null)
-        Text(_stepFree ? 'No step-free route is mapped between these places.' : 'These places are not connected on the campus map yet.',
-            style: const TextStyle(color: Color(0xFFB91C1C))),
-      if (route != null) _RouteCard(route: route),
     ]);
   }
 
@@ -294,39 +491,6 @@ class _RoutePlannerState extends State<RoutePlanner> {
             DropdownMenuItem(value: d.id, child: Text(d.group == 'Buildings' ? d.name : '${d.name} · ${d.group}', overflow: TextOverflow.ellipsis)),
         ],
         onChanged: onChanged,
-      );
-}
-
-class _RouteCard extends StatelessWidget {
-  const _RouteCard({required this.route});
-  final CampusRoute route;
-  @override
-  Widget build(BuildContext context) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              const Icon(Icons.schedule, color: Brand.tealDark),
-              const SizedBox(width: 6),
-              Text('${route.minutes} min', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-              const SizedBox(width: 12),
-              Text('${route.distanceM} m walk', style: const TextStyle(color: Color(0xFF5F5446))),
-              const Spacer(),
-              route.accessible ? const Pill('Step-free', color: Color(0xFF047857)) : const Pill('Includes steps', color: Color(0xFFB45309)),
-            ]),
-            const SizedBox(height: 12),
-            for (var i = 0; i < route.steps.length; i++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  CircleAvatar(radius: 12, backgroundColor: Brand.teal.withValues(alpha: 0.12),
-                      child: Text('${i + 1}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Brand.tealDark))),
-                  const SizedBox(width: 10),
-                  Expanded(child: Padding(padding: const EdgeInsets.only(top: 2), child: Text(route.steps[i].text))),
-                ]),
-              ),
-          ]),
-        ),
       );
 }
 
@@ -475,77 +639,30 @@ class UnknownDestination extends StatelessWidget {
       );
 }
 
-/// Turn-by-turn card for live directions from the phone's own position.
-class _LiveCard extends StatelessWidget {
-  const _LiveCard({required this.toName, required this.gps, required this.accuracyM, required this.plan, required this.progress, required this.onStop});
-  final String? toName;
-  final _Gps gps;
-  final int? accuracyM;
-  final LivePlan? plan;
-  final Progress? progress;
-  final VoidCallback onStop;
-
+/// Green instruction banner at the top while navigating.
+class _Banner extends StatelessWidget {
+  const _Banner({required this.icon, required this.big, required this.small});
+  final IconData icon;
+  final String big, small;
   @override
-  Widget build(BuildContext context) {
-    const light = TextStyle(color: Color(0xD9F7F0E3), fontSize: 15, height: 1.35);
-    Widget body;
-    if (toName == null) {
-      body = const Text('Choose where you want to go, and directions will start from where you are.', style: light);
-    } else if (gps == _Gps.denied) {
-      body = const Text('Location access is off for Campus Mithra. Allow it in your phone settings, or choose a starting place.', style: light);
-    } else if (gps == _Gps.disabled) {
-      body = const Text('Location is switched off on this phone. Turn it on to get live directions.', style: light);
-    } else if (gps == _Gps.error) {
-      body = const Text('Your position is not available right now. Step outside or try again.', style: light);
-    } else if (plan == null) {
-      body = const Row(children: [
-        SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Brand.sun)),
-        SizedBox(width: 12),
-        Expanded(child: Text('Finding you...', style: light)),
-      ]);
-    } else if (plan!.status == PlanStatus.offCampus) {
-      body = Text('You seem to be about ${plan!.distanceM} m from the nearest campus path. Directions start once you are on campus.', style: light);
-    } else if (plan!.status == PlanStatus.noRoute) {
-      body = Text('There is no mapped path from here to $toName yet.', style: light);
-    } else if (plan!.status == PlanStatus.arrived || (progress?.arrived ?? false)) {
-      body = const PosterText("You're here", size: 46, color: Brand.paper);
-    } else {
-      final p = progress!;
-      body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        PosterText(p.next, size: 40, color: Brand.paper),
-        const SizedBox(height: 10),
-        Text('${p.remainingM} m to $toName · about ${p.minutes} min${p.offRoute ? ' · re-routing' : ''}',
-            style: const TextStyle(color: Color(0xD9F7F0E3), fontWeight: FontWeight.w700)),
-      ]);
-    }
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Semantics(
-        liveRegion: true,
-        child: ColorBlock(
-          color: Brand.ink,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: const ShapeDecoration(color: Brand.sun, shape: StadiumBorder()),
-                child: const Text('LIVE DIRECTIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.6, color: Brand.ink)),
-              ),
-              const Spacer(),
-              IconButton(tooltip: 'Stop live directions', onPressed: onStop, icon: const Icon(Icons.close, color: Brand.paper)),
-            ]),
-            const SizedBox(height: 10),
-            body,
-            if (accuracyM != null) ...[
-              const SizedBox(height: 10),
-              Text(accuracyM! > 35 ? 'Weak GPS signal (within $accuracyM m) - step outside or wait a moment.' : 'Located within $accuracyM m',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: accuracyM! > 35 ? Brand.sun : const Color(0xB3F7F0E3))),
-            ],
-            const SizedBox(height: 8),
-            const Text('Your location stays on this phone. Campus Mithra does not store or share it.', style: TextStyle(fontSize: 12, color: Color(0xB3F7F0E3))),
+  Widget build(BuildContext context) => Material(
+        color: const Color(0xFF0B7A4B),
+        elevation: 6,
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(children: [
+            Icon(icon, size: 48, color: Colors.white),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(big, style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w800, height: 1.1)),
+                if (small.isNotEmpty)
+                  Text(small, maxLines: 2, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Color(0xE6FFFFFF), fontSize: 16, fontWeight: FontWeight.w600)),
+              ]),
+            ),
           ]),
         ),
-      ),
-    );
-  }
+      );
 }

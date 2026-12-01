@@ -28,7 +28,11 @@ class SatelliteCampusMap extends StatefulWidget {
     this.onBuildingTap,
     this.showMyLocation = false,
     this.follow,
+    this.nav = false,
   });
+
+  /// Navigation look: blue route, framed on the route, zoomed in on the walker.
+  final bool nav;
 
   final CampusMapData map;
   final List<Building> buildings;
@@ -48,6 +52,7 @@ class SatelliteCampusMap extends StatefulWidget {
 
 class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
   GoogleMapController? _controller;
+  bool _zoomed = false;
 
   PlanFrame get _frame => PlanFrame(width: widget.map.width, height: widget.map.height, metersPerUnit: widget.map.metersPerUnit, geo: widget.map.geo!);
   LatLng _ll(PlanPoint p) {
@@ -60,11 +65,40 @@ class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
     super.didUpdateWidget(old);
     final f = widget.follow;
     if (f != null && (old.follow?.lat != f.lat || old.follow?.lng != f.lng)) {
-      _controller?.animateCamera(CameraUpdate.newLatLng(LatLng(f.lat, f.lng)));
+      if (widget.nav && !_zoomed) {
+        _zoomed = true;
+        _controller?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(f.lat, f.lng), 19));
+      } else {
+        _controller?.animateCamera(CameraUpdate.newLatLng(LatLng(f.lat, f.lng)));
+      }
     }
+    if (f == null) _zoomed = false;
+    if (widget.nav && f == null && !_samePoints(old.routePoints, widget.routePoints)) _fit();
+  }
+
+  static bool _samePoints(List<PlanPoint>? a, List<PlanPoint>? b) {
+    if (a == null || b == null) return a == b;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].x != b[i].x || a[i].y != b[i].y) return false;
+    }
+    return true;
   }
 
   void _fit() {
+    final route = widget.routePoints;
+    if (widget.nav && route != null && route.length > 1) {
+      final pts = [for (final p in route) _ll(p)];
+      final lats = pts.map((c) => c.latitude), lngs = pts.map((c) => c.longitude);
+      _controller?.animateCamera(CameraUpdate.newLatLngBounds(
+        LatLngBounds(
+          southwest: LatLng(lats.reduce((a, b) => a < b ? a : b), lngs.reduce((a, b) => a < b ? a : b)),
+          northeast: LatLng(lats.reduce((a, b) => a > b ? a : b), lngs.reduce((a, b) => a > b ? a : b)),
+        ),
+        70,
+      ));
+      return;
+    }
     final corners = [
       for (final p in [PlanPoint(0, 0), PlanPoint(widget.map.width, 0), PlanPoint(0, widget.map.height), PlanPoint(widget.map.width, widget.map.height)]) _ll(p),
     ];
@@ -107,8 +141,8 @@ class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
             patterns: e.accessible ? const [] : [PatternItem.dash(8), PatternItem.gap(8)],
           ),
       if ((widget.routePoints?.length ?? 0) > 1) ...[
-        Polyline(polylineId: const PolylineId('route-outline'), points: [for (final p in widget.routePoints!) _ll(p)], color: Brand.ink, width: 10, zIndex: 5),
-        Polyline(polylineId: const PolylineId('route'), points: [for (final p in widget.routePoints!) _ll(p)], color: Brand.sun, width: 6, zIndex: 6),
+        Polyline(polylineId: const PolylineId('route-outline'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF1A5FB4) : Brand.ink, width: widget.nav ? 11 : 10, zIndex: 5),
+        Polyline(polylineId: const PolylineId('route'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF4C8DF6) : Brand.sun, width: widget.nav ? 7 : 6, zIndex: 6),
       ],
     };
     final markers = <Marker>{
@@ -138,7 +172,8 @@ class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
       polylines: polylines,
       markers: markers,
       myLocationEnabled: widget.showMyLocation,
-      myLocationButtonEnabled: widget.showMyLocation,
+      myLocationButtonEnabled: widget.showMyLocation && !widget.nav,
+      padding: widget.nav ? const EdgeInsets.only(top: 120, bottom: 220) : EdgeInsets.zero,
       mapToolbarEnabled: false,
       tiltGesturesEnabled: false,
       zoomControlsEnabled: false,
