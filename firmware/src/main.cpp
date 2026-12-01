@@ -28,6 +28,10 @@
  *   R:<files>     knowledge-base file(s) the answer came from; send before A:
  *   A:<text>      the answer, shown in the bottom panel (paged if long)
  *   S:<text>      one-line status in the title bar
+ *   QU:<url>|<label>  link for the SHOW QR button of the current answer (a plan,
+ *                 the answer itself, or a route); not drawn until tapped
+ *   TCAL          calibrate the touch screen (touch the 4 corner arrows)
+ *   TRAW:<n>      print n raw touch readings      TOUCH:<x>,<y>  test tap
  *   IMG:<Q|A>,<pages>,<rows>,<bytes>   Kannada/Hindi text drawn by the PC
  *                 (native_text.py): IMG_W x IMG_H, 2 bits a pixel, sent after
  *                 IMG:GO comes back. Q: the question; <rows> is where the
@@ -55,6 +59,7 @@
  *   RAW:<n>\n<n bytes>     MICRAW data
  *   C:<bytes>              credit: the PC may send this many more audio bytes
  *   DONE:<bytes>,<gaps>    playback finished; gaps = times the buffer ran dry
+ *   DONE:<bytes>,<gaps>,<stopped|qr>  cut short by STOP (touch or button) or SHOW QR
  *   RFID:<uid> age=<ms>    an RFID card was tapped <ms> ago (UNO Q reader on
  *                          GPIO16, docs/RFID_PROTOCOL.md); sent only while idle
  *   ERR:<message>          something went wrong
@@ -79,6 +84,7 @@
 #include <driver/gpio.h>
 #include <soc/gpio_sig_map.h>
 #include <math.h>
+#include <Preferences.h>
 #include "config.h"
 #include "rfid_receiver.h"
 
@@ -226,11 +232,13 @@ static int linesFor(uint8_t font, int16_t h) {
  * away, so the smallest QR version that holds the URL is used at the largest
  * scale that fits the screen. The library does not check capacity itself.
  */
-static const uint8_t QR_MAX_VERSION = 10;
-static const uint8_t QR_QUIET = 4;
+// Up to version 14 (73 modules): with a 2-module quiet zone that is still 3 px a
+// module, which phones read; a plan travels inside its link (server/planner.py).
+static const uint8_t QR_MAX_VERSION = 14;
+static const uint8_t QR_QUIET = 2;
 // Byte-mode capacity of versions 1..10 (ISO 18004, table 7).
-static const uint16_t QR_CAP_L[QR_MAX_VERSION] = {17, 32, 53, 78, 106, 134, 154, 192, 230, 271};
-static const uint16_t QR_CAP_M[QR_MAX_VERSION] = {14, 26, 42, 62, 84, 106, 122, 152, 180, 213};
+static const uint16_t QR_CAP_L[QR_MAX_VERSION] = {17, 32, 53, 78, 106, 134, 154, 192, 230, 271, 321, 367, 425, 458};
+static const uint16_t QR_CAP_M[QR_MAX_VERSION] = {14, 26, 42, 62, 84, 106, 122, 152, 180, 213, 251, 287, 331, 362};
 
 static void drawQr(const char *url, const char *label) {
   const size_t len = strlen(url);
@@ -270,7 +278,7 @@ static void drawQr(const char *url, const char *label) {
   const bool wide = tft.textWidth("Scan me", 4) <= pw;
   tft.drawString(wide ? "Scan me" : "Scan", px, y, 4);
   y += tft.fontHeight(4) + 2;
-  wrapPass(wide ? "for live walking directions" : "this for live walking directions", 0, 2, pw, 3, true,
+  wrapPass(wide ? "to open it on your phone" : "this to open it on your phone", 0, 2, pw, 3, true,
            px, y, COL_MUTE, COL_BG);
   y += 3 * (tft.fontHeight(2) + 2) + 6;
   const int hintLines = 4;
@@ -421,17 +429,27 @@ static void drawThinkDots() {
   }
 }
 
-static void drawBuddy() {
-  // body
-  tft.fillRect(0, BAR_H, 128, SCREEN_H - BAR_H, COL_BG);
+// Below the head: Mithra's body, or the STOP / SHOW QR buttons in its place.
+static const int16_t BODY_Y = HEAD_Y + HEAD_H + 3;
+static const int16_t ACT_X = 8, ACT_W = 112, ACT_H = 26, STOP_Y = BODY_Y + 4, QRB_Y = STOP_Y + ACT_H + 4;
+static void drawActions();
+static void touchCalibrate();
+static void redrawAfterTouchSetup();
+static void touchDiag(int n);
+static void onTap(uint16_t x, uint16_t y);
+
+static void drawBody() {
+  tft.fillRect(FACE_CX - 8, BODY_Y, 16, 5, COL_SAFF_D);                            // neck
   tft.fillRoundRect(FACE_CX - 30, HEAD_Y + HEAD_H + 6, 60, 52, 16, COL_TEAL);
-  tft.fillRect(FACE_CX - 8, HEAD_Y + HEAD_H - 2, 16, 10, COL_SAFF_D);              // neck
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(COL_TEXT, COL_TEAL);
   tft.drawString("M", FACE_CX, HEAD_Y + HEAD_H + 28, 4);
-  // arms
-  tft.fillRoundRect(FACE_CX - 42, HEAD_Y + HEAD_H + 12, 12, 34, 6, COL_TEAL);
+  tft.fillRoundRect(FACE_CX - 42, HEAD_Y + HEAD_H + 12, 12, 34, 6, COL_TEAL);     // arms
   tft.fillRoundRect(FACE_CX + 30, HEAD_Y + HEAD_H + 12, 12, 34, 6, COL_TEAL);
+}
+
+static void drawBuddy() {
+  tft.fillRect(0, BAR_H, 128, SCREEN_H - BAR_H, COL_BG);
   // head
   tft.fillRoundRect(HEAD_X - 2, HEAD_Y - 2, HEAD_W + 4, HEAD_H + 4, HEAD_R + 2, COL_SAFF_D);
   tft.fillRoundRect(HEAD_X, HEAD_Y, HEAD_W, HEAD_H, HEAD_R, COL_SAFF);
@@ -447,6 +465,7 @@ static void drawBuddy() {
   tft.drawWideLine(FACE_CX + 46, HEAD_Y - 18, FACE_CX + 46, HEAD_Y + 2, 2, COL_TEAL, COL_BG);
   tft.fillRoundRect(FACE_CX + 43, HEAD_Y + 1, 7, 10, 2, COL_TEAL);
   mouthShown = -1;
+  drawActions();
   drawEyes();
   drawMouth(0);
   drawCheeks(mood == MOOD_HAPPY || mood == MOOD_TALK);
@@ -911,6 +930,8 @@ static struct {
   bool draining;         // all data handed to the DMA; waiting for it to play out
   uint32_t total, received, granted, played, gaps;
   uint32_t lastRxMs, drainUntilMs;
+  bool stopping;         // STOP or SHOW QR: discarding speech still on its way
+  uint32_t stopMs;
 } aud;
 
 static void grantCredit() {
@@ -937,6 +958,49 @@ static inline int16_t ringPop16() {
 enum KioskState { ST_IDLE, ST_RECORDING, ST_BUSY };
 static KioskState state = ST_IDLE;
 
+// --- the answer's buttons ------------------------------------------------------
+static char pendingQr[464] = "";         // QU: - what SHOW QR opens
+static char pendingLabel[121] = "";
+static bool actStop = false, actQr = false;
+static int pageCountNow();
+
+static void actionButton(int16_t y, const char *text, uint16_t fill) {
+  tft.fillRoundRect(ACT_X, y, ACT_W, ACT_H, 10, fill);
+  tft.drawRoundRect(ACT_X, y, ACT_W, ACT_H, 10, COL_INK);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(COL_INK, fill);
+  tft.drawString(text, ACT_X + ACT_W / 2, y + ACT_H / 2 + 1, 2);
+}
+
+/* STOP while speaking, SHOW QR while an answer with a link is on screen. */
+static void drawActions() {
+  if (qrShown) return;
+  const bool stop = aud.active && !aud.stopping;
+  const bool qr = pendingQr[0] && pageCountNow() > 0;
+  tft.fillRect(0, BODY_Y, 128, SCREEN_H - BODY_Y, COL_BG);
+  actStop = stop;
+  actQr = qr;
+  if (!stop && !qr) { drawBody(); return; }
+  if (stop) actionButton(STOP_Y, "STOP", COL_SAFF);
+  if (qr) actionButton(stop ? QRB_Y : STOP_Y, "SHOW QR", COL_TEAL);
+}
+
+/* STOP (or SHOW QR) while speaking: silence now, tell the PC (DONE ...,why) and
+   drop the speech it was already allowed to send (serviceAudio). */
+static void stopSpeaking(const char *why) {
+  if (!aud.active || aud.stopping) return;
+  aud.stopping = true;
+  aud.stopMs = millis();
+  i2s_zero_dma_buffer(AMP_PORT);
+  ringHead = ringTail = ringCount = 0;
+  stageLen = stageOff = 0;
+  Serial.printf("DONE:%lu,%lu,%s\n", (unsigned long)aud.played, (unsigned long)aud.gaps, why);
+  talkLevel = 0.0f;
+  setMood(MOOD_IDLE);
+  drawTitleBar("stopped");
+  drawActions();
+}
+
 static void startAudio(uint32_t bytes) {
   if (bytes == 0) { Serial.println(F("DONE:0,0")); return; }
   ringHead = ringTail = ringCount = 0;
@@ -948,6 +1012,7 @@ static void startAudio(uint32_t bytes) {
   talkLevel = 0.0f;
   setMood(MOOD_TALK);
   aud.lastRxMs = millis();
+  drawActions();
   grantCredit();
 }
 
@@ -965,11 +1030,27 @@ static void finishAudio(bool ok) {
   talkLevel = 0.0f;
   setMood(ok ? MOOD_HAPPY : MOOD_CONFUSED);      // a smile once the answer is out
   if (state != ST_BUSY) drawTitleBar("ready");   // in BUSY, the PC's IDLE says when
+  drawActions();
 }
 
 /* Called continuously while a clip is active. Never blocks: the I2S writes use
    a zero timeout, so the button and the serial link stay responsive. */
 static void serviceAudio() {
+  if (aud.stopping) {
+    // Speech already granted keeps arriving for a moment: read it and throw it
+    // away, so it is never taken for commands. Then playback is over.
+    while (aud.received < aud.granted && Serial.available() > 0) {
+      Serial.read();
+      aud.received++;
+    }
+    if (aud.received >= aud.granted || millis() - aud.stopMs > 1500) {
+      aud.active = false;
+      aud.stopping = false;
+      Serial.println(F("[esp] answer stopped"));
+      drawActions();
+    }
+    return;
+  }
   // 1. Move whatever has arrived into the ring, in contiguous runs.
   while (aud.received < aud.total && ringCount < AUDIO_RING_BYTES) {
     size_t avail = Serial.available();
@@ -1293,7 +1374,7 @@ static void handleLine(char *line) {
     return;
   }
   if (strncmp(line, "IMG:", 4) == 0) {
-    if (line[4] == 'Q') { messageCount++; setMood(MOOD_THINK); }
+    if (line[4] == 'Q') { pendingQr[0] = '\0'; messageCount++; setMood(MOOD_THINK); }
     receiveImages(line + 4);
     drawTitleBar(line[4] == 'Q' ? "PROCESSING" : "answer");
     return;
@@ -1310,12 +1391,34 @@ static void handleLine(char *line) {
       bool dropped;
       sanitiseAscii(bar + 1, label, sizeof label, &dropped);
     }
-    if (strlen(url) < 8 || strlen(url) > 200) {
-      Serial.println(F("ERR:QR URL must be 8-200 characters"));
+    if (strlen(url) < 8 || strlen(url) > 458) {
+      Serial.println(F("ERR:QR URL must be 8-458 characters"));
       return;
     }
     drawQr(url, label);
-    Serial.println(F("[esp] route QR shown"));
+    Serial.println(F("[esp] QR shown"));
+    return;
+  }
+  if (strncmp(line, "QU:", 3) == 0) {
+    char *url = line + 3;
+    char *bar = strchr(url, '|');
+    pendingLabel[0] = '\0';
+    if (bar) {
+      *bar = '\0';
+      bool dropped;
+      sanitiseAscii(bar + 1, pendingLabel, sizeof pendingLabel, &dropped);
+    }
+    const size_t n = strlen(url);
+    if (n >= 8 && n <= 458) strcpy(pendingQr, url);
+    else pendingQr[0] = '\0';
+    drawActions();
+    return;
+  }
+  if (strcmp(line, "TCAL") == 0) { touchCalibrate(); redrawAfterTouchSetup(); return; }
+  if (strncmp(line, "TRAW:", 5) == 0) { touchDiag(constrain(atoi(line + 5), 1, 100)); return; }
+  if (strncmp(line, "TOUCH:", 6) == 0) {
+    int x = 0, y = 0;
+    if (sscanf(line + 6, "%d,%d", &x, &y) == 2) onTap((uint16_t)x, (uint16_t)y);
     return;
   }
   if (strcmp(line, "IDLE") == 0) {
@@ -1369,6 +1472,7 @@ static void handleLine(char *line) {
         return;
       }
       case 'Q':
+        pendingQr[0] = '\0';
         messageCount++;
         answerSource[0] = '\0';        // a new question has no source yet
         setMood(MOOD_THINK);
@@ -1394,6 +1498,133 @@ static void handleLine(char *line) {
     }
   }
   Serial.printf("ERR:unknown command: %.40s\n", line);
+}
+
+// ---------------------------------------------------------------------------
+// Touch screen (XPT2046 on the TFT's SPI bus, T_CS = GPIO21, T_IRQ unused)
+// ---------------------------------------------------------------------------
+// Ported from the Chiguru kiosk (same board). Until it is calibrated taps are
+// ignored; a firm press held ~0.3 s, TCAL, or the talk button held at power-on
+// starts the calibration, which is kept in flash.
+
+static Preferences prefs;
+static uint16_t touchCal[5];
+static bool touchReady = false, touchHeld = false;
+static uint32_t lastTouchPollMs = 0, lastTapMs = 0, lastPressLogMs = 0;
+static uint8_t uncalPresses = 0;
+static const uint16_t TOUCH_CAL_MIN_RANGE = 1500;   // 4 taps in one spot give a tiny range
+static const uint16_t TOUCH_Z_MIN = 350;            // idle panels read 5-40
+
+static int pageCountNow() { return pageCount; }
+
+static void touchBegin() {
+  prefs.begin("mithra", false);
+  touchReady = prefs.getBytes("tcal", touchCal, sizeof touchCal) == sizeof touchCal &&
+               touchCal[1] >= TOUCH_CAL_MIN_RANGE && touchCal[3] >= TOUCH_CAL_MIN_RANGE;
+  if (touchReady) tft.setTouch(touchCal);
+}
+
+static void touchCalibrate() {
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    tft.fillScreen(COL_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(COL_INK, COL_BG);
+    tft.drawString(attempt == 1 ? "Touch calibration" : "Let's try again", SCREEN_W / 2, 96, 4);
+    tft.drawString("An arrow appears in each corner in turn.", SCREEN_W / 2, 132, 2);
+    tft.drawString("Touch exactly on the arrow tip each time.", SCREEN_W / 2, 156, 2);
+    delay(2500);
+    uint16_t cal[5];
+    tft.calibrateTouch(cal, COL_SAFF, COL_BG, 15);          // waits for the 4 corners
+    Serial.printf("[esp] touch calibration %d: %u %u %u %u %u\n", attempt, cal[0], cal[1], cal[2], cal[3], cal[4]);
+    if (cal[1] >= TOUCH_CAL_MIN_RANGE && cal[3] >= TOUCH_CAL_MIN_RANGE) {
+      memcpy(touchCal, cal, sizeof touchCal);
+      prefs.putBytes("tcal", touchCal, sizeof touchCal);
+      tft.setTouch(touchCal);
+      touchReady = true;
+      Serial.println(F("[esp] touch calibrated and saved"));
+      return;
+    }
+    Serial.println(F("[esp] touch calibration rejected: the corners were not touched"));
+  }
+  if (touchReady) tft.setTouch(touchCal);               // keep the old one
+}
+
+static void redrawAfterTouchSetup() {
+  if (pageCount > 0) { qrShown = true; drawAnswerPage(pageShown < 0 ? 0 : pageShown); }   // drawBubble rebuilds the screen
+  else drawIdleScreen();
+  drawTitleBar(pcAlive() ? "ready" : "PC offline");
+}
+
+/* TRAW:<n> - no touch: z near 0; a finger: z in the hundreds; x or y stuck at
+   0 or 4095: nothing is answering (wiring, T_CS). */
+static void touchDiag(int n) {
+  for (int i = 0; i < n; i++) {
+    uint16_t x = 0, y = 0;
+    tft.getTouchRaw(&x, &y);
+    Serial.printf("[esp] touch raw x=%u y=%u z=%u\n", x, y, tft.getTouchRawZ());
+    delay(100);
+  }
+}
+
+static bool rawPress() {
+  uint16_t x = 0, y = 0;
+  tft.getTouchRaw(&x, &y);
+  const uint16_t z = tft.getTouchRawZ();
+  if (z > 300 && z < 4000 && millis() - lastPressLogMs > 300) {
+    lastPressLogMs = millis();
+    Serial.printf("[esp] touch press raw x=%u y=%u z=%u (%s)\n", x, y, z, touchReady ? "calibrated" : "not calibrated");
+  }
+  return z > TOUCH_Z_MIN && z < 4000;
+}
+
+static bool inside(uint16_t x, uint16_t y, int16_t rx, int16_t ry, int16_t rw, int16_t rh) {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+static void onTap(uint16_t x, uint16_t y) {
+  Serial.printf("[esp] touch %u,%u\n", x, y);
+  if (qrShown) {                                         // any tap closes the QR
+    if (pageCount > 0) drawAnswerPage(pageShown < 0 ? 0 : pageShown);
+    else drawIdleScreen();
+    drawTitleBar(aud.active ? "SPEAKING" : "ready");
+    return;
+  }
+  if (actStop && inside(x, y, ACT_X, STOP_Y, ACT_W, ACT_H)) { stopSpeaking("stopped"); return; }
+  const int16_t qy = actStop ? QRB_Y : STOP_Y;
+  if (actQr && inside(x, y, ACT_X, qy, ACT_W, ACT_H)) {
+    if (aud.active) stopSpeaking("qr");
+    drawQr(pendingQr, pendingLabel);
+    Serial.println(F("[esp] QR shown (button)"));
+    return;
+  }
+  if (x >= BUB_X && pageCount > 1 && !aud.active) {       // tap the answer: next page
+    drawAnswerPage((pageShown + 1) % pageCount);
+  }
+}
+
+/* Every 25 ms (not while recording): one tap per press. */
+static void pollTouch() {
+  if (state == ST_RECORDING || millis() - lastTouchPollMs < 25) return;
+  lastTouchPollMs = millis();
+  if (!touchReady) {
+    if (aud.active || state != ST_IDLE) return;
+    uncalPresses = rawPress() ? uncalPresses + 1 : 0;
+    if (uncalPresses >= 12) {
+      uncalPresses = 0;
+      Serial.println(F("[esp] touch pressed on an uncalibrated screen - calibrating"));
+      touchCalibrate();
+      redrawAfterTouchSetup();
+    }
+    return;
+  }
+  uint16_t x = 0, y = 0;
+  const bool down = tft.getTouch(&x, &y, TOUCH_Z_MIN);
+  if (down && !touchHeld) {
+    touchHeld = true;
+    if (millis() - lastTapMs > 150) { lastTapMs = millis(); onTap(x, y); }
+  } else if (!down) {
+    touchHeld = false;
+  }
 }
 
 /* Non-blocking line reader. Over-long lines are truncated, never overflowed. */
@@ -1475,6 +1706,7 @@ void setup() {
   delay(200);
 
   pinMode(BTN_TALK, INPUT_PULLUP);
+  touchBegin();
 
   tft.init();
   tft.setRotation(1);
@@ -1500,6 +1732,18 @@ void setup() {
   if (micOk) micSlot = detectMicSlot();
   Serial.printf("[esp] talk button GPIO%d (hold to talk)\n", BTN_TALK);
   rfidBegin(onRfidCardDetected);
+  // Holding the talk button while the board starts (1.5 s) calibrates the touch screen.
+  if (digitalRead(BTN_TALK) == LOW) {
+    const uint32_t t0 = millis();
+    while (digitalRead(BTN_TALK) == LOW && millis() - t0 < 1500) delay(10);
+    if (millis() - t0 >= 1500) {
+      touchCalibrate();
+      redrawAfterTouchSetup();
+      while (digitalRead(BTN_TALK) == LOW) delay(10);
+    }
+  }
+  Serial.printf("[esp] touch XPT2046 CS=%d: %s\n", TOUCH_CS,
+                touchReady ? "calibrated" : "NOT calibrated - press and hold the screen to calibrate");
   Serial.println(F("[esp] ready"));
 }
 
@@ -1518,6 +1762,10 @@ void loop() {
         Serial.println(F("[esp] button pressed - recording"));
         startRecording(true, REC_MAX_MS);
       }
+    } else if (aud.active) {
+      btnArmed = false;                        // a press while speaking stops the answer
+      Serial.println(F("[esp] button pressed - stopping the answer"));
+      stopSpeaking("stopped");
     } else if (state != ST_RECORDING) {
       Serial.println(F("[esp] button pressed - ignored: still answering"));
     }
@@ -1549,6 +1797,7 @@ void loop() {
   } else {
     pollSerial();
   }
+  pollTouch();
 
   if (state == ST_BUSY && millis() - busySinceMs > BUSY_TIMEOUT_MS) {
     state = ST_IDLE;

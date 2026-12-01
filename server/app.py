@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-import facts, language, llm, speech
+import facts, language, llm, planner, speech
 from campus_time import campus_today
 from rag import Retriever
 from grounding import amounts_match_subject, correct_names, grounded_sources, has_conflicting_hours, verify_context_signature
@@ -200,6 +200,17 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
     relevant = live_relevant or kb_relevant
     if not relevant:
         return pack(q, DONT_KNOW, False, via="unknown")
+    if planner.enabled() and planner.is_task(q):
+        # "I want to finish admission and see the hostel": one ordered journey, with a QR.
+        more, _ = await asyncio.to_thread(RET.search, rq, 10)
+        known = {(h["source"], h["title"]) for h in hits}
+        plan = await planner.make_plan(q, hits + [h for h in more if (h["source"], h["title"]) not in known])
+        if plan:
+            LAST_Q[sid] = q
+            r = pack(q, planner.spoken(plan), True, via="planner")
+            r.update(plan=plan, qr_url=planner.share_link("p", plan["title"], plan=plan),
+                     qr_label=f"Your plan: {plan['title']}", qr_auto=True)
+            return r
     if has_conflicting_hours(hits):
         log.warning("declined answer because active sources conflict on hours")
         return pack(q, DONT_KNOW, False, via="conflict")
@@ -300,6 +311,10 @@ async def api_speak(body: Speak):
 async def api_ask(body: Ask, request: Request):
     verify_campus_context(body, request)
     r = await localize(await answer_question(body.question, body.session, body.campus_context), body.language, body.style)
+    if r.get("in_scope") and not r.get("qr_url") and r.get("via") in ("gemma", "facts", "kb-direct"):
+        # the answer itself, to take away on a phone (SHOW QR on the kiosk)
+        r.update(qr_url=planner.share_link("a", body.question, r.get("answer_en") or r["answer"], sources=r.get("sources") or []),
+                 qr_label="This answer on your phone")
     if body.session in ("kiosk", "pc") and r.get("audio_id") in AUDIO:
         kiosk_speech(AUDIO[r["audio_id"]])       # under way before the kiosk asks for it
     return r

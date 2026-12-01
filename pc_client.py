@@ -561,6 +561,15 @@ KNOWN_BRIDGES = {
 }
 
 
+SITE_URL = os.getenv("PUBLIC_SITE_URL", "https://campus-mithra.vercel.app").rstrip("/")
+
+
+def site_link(url):
+    """Every link a visitor gets points at the deployed site (PUBLIC_SITE_URL),
+    whichever address the campus API answered from."""
+    return re.sub(r"^https?://[^/]+", SITE_URL, url or "")
+
+
 def autodetect_esp32_port():
     from serial.tools import list_ports
     found = [p.device for p in list_ports.comports() if (p.vid, p.pid) in KNOWN_BRIDGES]
@@ -581,7 +590,7 @@ class Esp32Link:
 
     def __init__(self, port, baud=BAUD, verbose=False):
         import serial
-        self.port, self.verbose = port, verbose
+        self.port, self.verbose, self.stopped = port, verbose, ""
         self._rx = bytearray()
         self.ser = serial.Serial()
         self.ser.port, self.ser.baudrate, self.ser.timeout = port, baud, 0.05
@@ -689,6 +698,11 @@ class Esp32Link:
                 return False
         return False
 
+    def pending_qr(self, url, label=""):
+        """What the SHOW QR button opens for the current answer."""
+        label = re.sub(r"[|\r\n]+", " ", label).strip()[:120]
+        self._send(f"QU:{url}|{label}" if label else f"QU:{url}")
+
     def listening(self, prompt=""): self._send(f"L:{prompt}")
     def status(self, text): self._send(f"S:{text[:30]}")
     def clear(self): self._send("CLR")
@@ -731,7 +745,8 @@ class Esp32Link:
             if line.startswith("C:"):
                 credit += int(line[2:] or 0)
             elif line.startswith("DONE:"):
-                played, gaps = (line[5:].split(",") + ["0"])[:2]
+                played, gaps, *why = (line[5:].split(",") + ["0"])
+                self.stopped = why[0] if why and why[0] in ("stopped", "qr") else ""
                 note = f"{int(played) / bytes_per_second:.1f}s"
                 if int(gaps):
                     note += f", {gaps} gap(s)"
@@ -827,10 +842,14 @@ def deliver(result, server, esp=None, play=True, pc_audio=False, question=""):
         print(f"           referred: {', '.join(sources)}{how}")
     elif not result.get("in_scope"):
         print("           referred: (nothing in the knowledge base)")
+    if result.get("qr_url"):
+        print(f"           phone link: {result['qr_url']}")
     if esp:
         esp.source(", ".join(sources))     # before the answer, so it draws once
         if not show_native(esp, "A", question, answer, result.get("language", "en")):
             esp.answer(result.get("answer_display") or answer)   # the TFT's fonts are Latin only
+        if result.get("qr_url"):
+            esp.pending_qr(result["qr_url"], result.get("qr_label", ""))
     if not (play and result.get("audio_id")):
         if esp:
             esp.status("ready")
@@ -839,6 +858,7 @@ def deliver(result, server, esp=None, play=True, pc_audio=False, question=""):
         # 16-bit 16 kHz for the MAX98357A (the server's .s16 format)
         pcm = fetch_audio(server, result["audio_id"], "s16")
         if pcm:
+            esp.stopped = ""
             speaking = None
             if pc_audio:            # at the same time as the kiosk, not after it
                 speaking = threading.Thread(target=play_pcm, args=(pcm,), daemon=True)
@@ -966,7 +986,8 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
         result = ask_text(server, english, session) if lang == "en" else ask_text(server, english, session, lang, style)
     print(f"           ({time.time() - t0:.1f}s)")
     deliver(result, server, esp, play, pc_audio, question)
-    if esp and result.get("qr_url"):
+    # Routes and plans open their QR by themselves, unless STOP or SHOW QR was pressed.
+    if esp and result.get("qr_url") and result.get("qr_auto") and not getattr(esp, "stopped", ""):
         esp.qr(result["qr_url"], result.get("qr_label", ""))
 
 
@@ -1066,8 +1087,9 @@ def ask_campus_platform(server, question, language="en", style="mixed"):
         response.raise_for_status()
         result = response.json()
         if qr:
-            result["qr_url"] = qr
+            result["qr_url"] = site_link(qr)
             result["qr_label"] = qr_label
+            result["qr_auto"] = True
         return result
     except Exception as exc:
         print(f"           (campus data unavailable: {exc})")

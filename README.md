@@ -13,8 +13,8 @@ visitors' and students' campus questions in English, Kannada or Hindi, and walk 
 [![Team Spy](https://img.shields.io/badge/Team-Spy-f1bd3b?style=for-the-badge&labelColor=1d1a16)](#the-team)
 [![Track](https://img.shields.io/badge/Track-Campus%20and%20Student%20Life-ea8cc1?style=for-the-badge&labelColor=1d1a16)](#the-team)
 
-[![Live website](https://img.shields.io/badge/Live-website-56b49c?style=flat-square&labelColor=1d1a16)](https://first-hack-team-spy-sigma.vercel.app)
-[![Android app](https://img.shields.io/badge/Android-app-7d8dd6?style=flat-square&labelColor=1d1a16)](https://first-hack-team-spy-sigma.vercel.app/app)
+[![Live website](https://img.shields.io/badge/Live-website-56b49c?style=flat-square&labelColor=1d1a16)](https://campus-mithra.vercel.app)
+[![Android app](https://img.shields.io/badge/Android-app-7d8dd6?style=flat-square&labelColor=1d1a16)](https://campus-mithra.vercel.app/app)
 [![Demo video](https://img.shields.io/badge/Demo-video-d9472b?style=flat-square&logo=youtube&logoColor=white&labelColor=1d1a16)](https://youtu.be/tY1Hf34JIiQ)
 [![Slides](https://img.shields.io/badge/Slides-PPTX%20%C2%B7%20PDF-ee7a22?style=flat-square&labelColor=1d1a16)](docs/presentation/)
 [![Pitch script](https://img.shields.io/badge/Pitch-script-e9dcc5?style=flat-square&labelColor=1d1a16)](docs/PITCH_SCRIPT.md)

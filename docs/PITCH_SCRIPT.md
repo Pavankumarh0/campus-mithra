@@ -15,7 +15,7 @@ Timings are a guide; the demo can run longer if the judges are interested.
 1. Run `.\start.ps1` in a **new** terminal. Wait for "Server up" and for the kiosk screen to show "ready".
 2. Keep the phone charged, on mobile data, with the Campus Mithra app installed and signed in. Notifications and location should be **allowed**.
 3. Open these four browser tabs on the laptop, in this order:
-   1. Website home: https://first-hack-team-spy-sigma.vercel.app
+   1. Website home: https://campus-mithra.vercel.app
    2. Website campus map: `/map`
    3. Admin dashboard, signed in as admin: `/admin/announcements`
    4. Admin map editor: `/admin/map`
@@ -48,7 +48,7 @@ And remember, many parents are more comfortable in Kannada or Hindi than in Engl
 
 ## 2. Our solution: Campus Mithra (about 30 seconds)
 
-**[SHOW: the website home page, https://first-hack-team-spy-sigma.vercel.app]**
+**[SHOW: the website home page, https://campus-mithra.vercel.app]**
 
 So we built **Campus Mithra**. Mithra means friend.
 
