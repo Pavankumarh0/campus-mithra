@@ -1,11 +1,12 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Archive, FileUp, Pencil, Plus, Send, Trash2 } from 'lucide-react';
+import { Archive, FileText, FileUp, Pencil, Plus, Send, Trash2 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import { KnowledgeUpload } from '@/components/KnowledgeUpload';
 import { Badge, Button, EmptyState, ErrorBox, Field, ListSkeleton, Modal, Notice, PageHeader, Tabs, type Tone } from '@/components/ui';
-import { adminListCampusKnowledge, deleteCampusKnowledge, saveCampusKnowledge } from '@/lib/admin-data';
+import { adminListCampusKnowledge, deleteCampusKnowledge, deleteKnowledgeEntries, saveCampusKnowledge, setKnowledgeStatus } from '@/lib/admin-data';
+import { fileGroup } from '@/lib/knowledge-import';
 import type { CampusKnowledge } from '@/lib/data';
 import { friendlyError } from '@/lib/errors';
 import { formatDate } from '@/lib/format';
@@ -21,12 +22,34 @@ export default function CampusKnowledgeAdmin() {
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<CampusKnowledge | 'new' | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [view, setView] = useState<'entries' | 'files'>('entries');
+  const [bulkBusy, setBulkBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const shown = useMemo(() => (list.data ?? [])
     .filter((item) => tab === 'all' || item.status === tab)
     .filter((item) => !query || `${item.title} ${item.body}`.toLowerCase().includes(query.toLowerCase())),
   [list.data, tab, query]);
+
+  const files = useMemo(() => {
+    const m = new Map<string, CampusKnowledge[]>();
+    for (const item of shown) {
+      const k = fileGroup(item.title);
+      m.set(k, [...(m.get(k) ?? []), item]);
+    }
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [shown]);
+
+  async function bulk(name: string, items: CampusKnowledge[], action: Status | 'delete') {
+    if (action === 'delete' && !confirm(`Delete all ${items.length} entries of "${name}"? The kiosk stops using them within about a minute. This cannot be undone.`)) return;
+    setError(null); setMsg(null); setBulkBusy(name);
+    try {
+      if (action === 'delete') await deleteKnowledgeEntries(items.map((i) => i.id));
+      else await setKnowledgeStatus(items, action);
+      setMsg(`"${name}": ${action === 'delete' ? 'deleted' : action}. The kiosk picks this up within about a minute.`);
+      list.reload();
+    } catch (e) { setError(friendlyError(e)); } finally { setBulkBusy(null); }
+  }
 
   async function setStatus(item: CampusKnowledge, status: Status) {
     setError(null);
@@ -44,16 +67,34 @@ export default function CampusKnowledgeAdmin() {
         <Button onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Add knowledge</Button>
       </>} />
     <p className="mb-4 rounded-2xl border-2 border-ink/15 bg-white/70 p-4 text-sm text-slate-700">
-      Publish verified text only. Kiosk search reads published public entries and refreshes its in-memory index within about a minute. Do not add private student information.
+      Upload PDFs, Word files, images or text with Upload files: the text is read out and the kiosk answers from published entries within about a minute. To change a file, upload the new version (By file, then Update); to remove it, delete it there. Do not add private student information.
     </p>
     <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start">
       <Tabs value={tab} onChange={setTab} tabs={[{ value: 'all', label: 'All' }, { value: 'published', label: 'Published' }, { value: 'draft', label: 'Drafts' }, { value: 'archived', label: 'Archived' }]} />
+      <Tabs value={view} onChange={setView} tabs={[{ value: 'entries', label: 'Entries' }, { value: 'files', label: 'By file' }]} />
       <input className="input sm:ml-auto sm:w-64" placeholder="Search knowledge..." value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search campus knowledge" />
     </div>
     {msg && <div className="mb-4"><Notice tone="green">{msg}</Notice></div>}
     {error && <div className="mb-4"><ErrorBox message={error} /></div>}
     {list.loading ? <ListSkeleton count={3} rows={1} /> : list.error ? <ErrorBox message={list.error} onRetry={list.reload} /> :
       shown.length === 0 ? <EmptyState title="No campus knowledge yet" action={<Button onClick={() => setEditing('new')}>Add an entry</Button>} /> :
+      view === 'files' ? <ul className="card divide-y divide-slate-100">
+        {files.map(([name, items]) => {
+          const pub = items.filter((i) => i.status === 'published').length;
+          return <li key={name} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center">
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-2 font-medium text-slate-900"><FileText className="h-4 w-4" aria-hidden /> {name}</p>
+              <p className="text-sm text-slate-600">{items.length} entr{items.length === 1 ? 'y' : 'ies'} · {pub} published · updated {formatDate(items.map((i) => i.updatedAt).filter(Boolean).sort().pop() ?? null)}</p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <Button size="sm" variant="secondary" onClick={() => { setMsg(null); setUploading(true); }}><FileUp className="h-4 w-4" /> Update</Button>
+              {pub < items.length && <Button size="sm" variant="secondary" busy={bulkBusy === name} onClick={() => bulk(name, items, 'published')}><Send className="h-4 w-4" /> Publish all</Button>}
+              {pub > 0 && <Button size="sm" variant="secondary" busy={bulkBusy === name} onClick={() => bulk(name, items, 'archived')}><Archive className="h-4 w-4" /> Archive</Button>}
+              <Button size="sm" variant="ghost" busy={bulkBusy === name} onClick={() => bulk(name, items, 'delete')} aria-label={`Delete ${name}`}><Trash2 className="h-4 w-4" /></Button>
+            </div>
+          </li>;
+        })}
+      </ul> :
       <ul className="card divide-y divide-slate-100">
         {shown.map((item) => <li key={item.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center">
           <div className="min-w-0 flex-1">

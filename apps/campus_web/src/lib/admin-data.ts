@@ -86,8 +86,8 @@ export async function saveCampusKnowledge(id: string | null, value: Omit<CampusK
 export async function importCampusKnowledge(
   drafts: KnowledgeDraft[],
   value: Pick<CampusKnowledge, 'sourceType' | 'status' | 'access'>,
-  uid: string, existing: CampusKnowledge[], onProgress?: (saved: number) => void,
-): Promise<{ created: number; updated: number }> {
+  uid: string, existing: CampusKnowledge[], onProgress?: (saved: number) => void, removeIds: string[] = [],
+): Promise<{ created: number; updated: number; removed: number }> {
   const byTitle = new Map(existing.map((e) => [e.title.trim().toLowerCase(), e]));
   let created = 0, updated = 0;
   // Well under the 500-write limit, and under the 10 MB request limit at 18 KB an entry.
@@ -103,7 +103,27 @@ export async function importCampusKnowledge(
     await b.commit();
     onProgress?.(Math.min(drafts.length, i + 200));
   }
-  return { created, updated };
+  await deleteKnowledgeEntries(removeIds);
+  return { created, updated, removed: removeIds.length };
+}
+
+/** Publish, archive or draft many entries at once (a whole uploaded file). */
+export async function setKnowledgeStatus(items: CampusKnowledge[], status: CampusKnowledge['status']) {
+  for (let i = 0; i < items.length; i += 400) {
+    const b = writeBatch(fb().db);
+    for (const it of items.slice(i, i + 400)) {
+      if (status === 'published' && it.access !== 'public') continue;
+      b.update(doc(fb().db, `campusKnowledge/${it.id}`), { status, updatedAt: now(), ...(status === 'published' && it.status !== 'published' ? { publishedAt: now() } : {}) });
+    }
+    await b.commit();
+  }
+}
+export async function deleteKnowledgeEntries(ids: string[]) {
+  for (let i = 0; i < ids.length; i += 400) {
+    const b = writeBatch(fb().db);
+    for (const id of ids.slice(i, i + 400)) b.delete(doc(fb().db, `campusKnowledge/${id}`));
+    await b.commit();
+  }
 }
 export const deleteCampusKnowledge = (id: string) => deleteDoc(doc(fb().db, `campusKnowledge/${id}`));
 
