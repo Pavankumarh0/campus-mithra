@@ -27,9 +27,10 @@ export function googleMapsReady(map: CampusMap | null | undefined): map is GeoCa
 }
 
 /** Fits the camera to the campus once, when the map first loads. */
-function FitCampus({ map, focus }: { map: GeoCampusMap; focus?: LatLng | null }) {
+function FitCampus({ map, focus, fit, nav }: { map: GeoCampusMap; focus?: LatLng | null; fit?: LatLng[] | null; nav?: boolean }) {
   const gmap = useMap();
   const done = useRef(false);
+  const zoomed = useRef(false);
   useEffect(() => {
     if (!gmap || done.current) return;
     done.current = true;
@@ -38,13 +39,25 @@ function FitCampus({ map, focus }: { map: GeoCampusMap; focus?: LatLng | null })
     const lats = corners.map((c) => c.lat), lngs = corners.map((c) => c.lng);
     gmap.fitBounds({ north: Math.max(...lats), south: Math.min(...lats), east: Math.max(...lngs), west: Math.min(...lngs) }, 24);
   }, [gmap, map]);
-  useEffect(() => { if (gmap && focus) gmap.panTo(focus); }, [gmap, focus]);
+  useEffect(() => {
+    if (!gmap || !focus) { zoomed.current = false; return; }
+    gmap.panTo(focus);
+    if (nav && !zoomed.current) { zoomed.current = true; gmap.setZoom(19); }   // navigation: close in on the walker
+  }, [gmap, focus, nav]);
+  // Route overview: show the whole route, not the whole campus.
+  const fitKey = fit && fit.length > 1 ? fit.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join('|') : '';
+  useEffect(() => {
+    if (!gmap || !fit || fit.length < 2 || focus) return;
+    const lats = fit.map((c) => c.lat), lngs = fit.map((c) => c.lng);
+    gmap.fitBounds({ north: Math.max(...lats), south: Math.min(...lats), east: Math.max(...lngs), west: Math.min(...lngs) },
+      nav ? { top: 150, bottom: 230, left: 40, right: 40 } : 40);
+  }, [gmap, fitKey, !!focus]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
 
 export function GoogleCampusMap({
   map, buildings, routePoints, markers = [], me, followMe = false, highlightBuildingIds = [], selectedId,
-  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children,
+  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children, nav = false,
 }: {
   map: GeoCampusMap;
   buildings: Building[];
@@ -64,6 +77,8 @@ export function GoogleCampusMap({
   className?: string;
   /** Extra overlays (e.g. the placement anchor in the dashboard). */
   children?: ReactNode;
+  /** Google-Maps-style navigation: blue route, no map controls, zoomed in on the walker. */
+  nav?: boolean;
 }) {
   const nodes = useMemo(() => new globalThis.Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
   const walkways = useMemo(() => map.edges.flatMap((e) => {
@@ -87,13 +102,13 @@ export function GoogleCampusMap({
           tilt={0}
           gestureHandling="greedy"
           disableDefaultUI
-          zoomControl
-          mapTypeControl
+          zoomControl={!nav}
+          mapTypeControl={!nav}
           clickableIcons={false}
           onClick={onMapClick ? (e) => { const p = fromMouse(e); if (p) onMapClick(p); } : undefined}
           style={{ width: '100%', height: '100%' }}
         >
-          <FitCampus map={map} focus={followMe && me ? { lat: me.lat, lng: me.lng } : null} />
+          <FitCampus map={map} focus={followMe && me ? { lat: me.lat, lng: me.lng } : null} fit={nav ? route : null} nav={nav} />
 
           {walkways.map(({ e, path }) => (
             <Polyline key={e.id} path={path} strokeColor={e.accessible === false ? '#f6a28f' : '#f7f0e3'} strokeOpacity={0.9}
@@ -134,8 +149,8 @@ export function GoogleCampusMap({
 
           {route && route.length > 1 && (
             <>
-              <Polyline path={route} strokeColor={INK} strokeWeight={10} strokeOpacity={1} clickable={false} zIndex={5} />
-              <Polyline path={route} strokeColor="#f1bd3b" strokeWeight={6} strokeOpacity={1} clickable={false} zIndex={6} />
+              <Polyline path={route} strokeColor={nav ? '#1a5fb4' : INK} strokeWeight={nav ? 11 : 10} strokeOpacity={1} clickable={false} zIndex={5} />
+              <Polyline path={route} strokeColor={nav ? '#4c8df6' : '#f1bd3b'} strokeWeight={nav ? 7 : 6} strokeOpacity={1} clickable={false} zIndex={6} />
             </>
           )}
 

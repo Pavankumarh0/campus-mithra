@@ -48,7 +48,7 @@ export function useCampus() {
 /** The "From" value that means: wherever I am now (live GPS directions). */
 export const MY_LOCATION = '__me';
 
-function PlaceSelect({ id, label, value, onChange, options, live = false }: { id: string; label: string; value: string; onChange: (v: string) => void; options: PlaceOption[]; live?: boolean }) {
+export function PlaceSelect({ id, label, value, onChange, options, live = false }: { id: string; label: string; value: string; onChange: (v: string) => void; options: PlaceOption[]; live?: boolean }) {
   const groups = useMemo(() => {
     const g = new Map<string, PlaceOption[]>();
     for (const o of options) g.set(o.group, [...(g.get(o.group) ?? []), o]);
