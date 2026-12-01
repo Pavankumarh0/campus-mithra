@@ -150,3 +150,20 @@ Progress progress(CampusMapData map, LiveRoute live, PlanPoint p) {
     arrived: arrived,
   );
 }
+
+/// The live route cut where the walker is, like a phone maps app: the part
+/// still ahead (drawn blue, starting at the walker) and the part already
+/// walked (drawn grey).
+({List<PlanPoint> ahead, List<PlanPoint> walked}) splitRoute(LiveRoute live, num alongM) {
+  final pts = live.points, cum = live.cumulativeM;
+  if (pts.length < 2) return (ahead: pts, walked: const <PlanPoint>[]);
+  var i = 1;
+  while (i < pts.length - 1 && cum[i] <= alongM) {
+    i++;
+  }
+  final seg = cum[i] - cum[i - 1];
+  final t = seg <= 0 ? 0.0 : ((alongM - cum[i - 1]) / seg).clamp(0.0, 1.0);
+  final a = pts[i - 1], b = pts[i];
+  final cut = PlanPoint(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+  return (ahead: [cut, ...pts.sublist(i)], walked: [...pts.sublist(0, i), cut]);
+}

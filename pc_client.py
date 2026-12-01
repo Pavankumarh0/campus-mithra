@@ -37,6 +37,7 @@ import wave
 from ctypes import wintypes
 from pathlib import Path
 from server.grounding import context_signature
+from server import smalltalk
 
 import native_text
 
@@ -592,6 +593,8 @@ class Esp32Link:
         import serial
         self.port, self.verbose, self.stopped = port, verbose, ""
         self._rx = bytearray()
+        self.pending = []           # events read while waiting, for the main loop
+        self.cancellable = False    # button mode: STOP / a new press cancels the answer
         self.ser = serial.Serial()
         self.ser.port, self.ser.baudrate, self.ser.timeout = port, baud, 0.05
         self.ser.dtr = False
@@ -647,6 +650,8 @@ class Esp32Link:
 
     def next_event(self, timeout=0.2):
         """('line', text) | ('mic', pcm_bytes) | ('raw', bytes) | None on timeout."""
+        if self.pending:
+            return self.pending.pop(0)
         line = self._read_line(timeout)
         if line is None:
             return None
@@ -825,6 +830,50 @@ def show_native(esp, kind, question, answer, lang):
         return False
 
 
+class Cancelled(Exception):
+    """The visitor pressed STOP, or the talk button again, while Mithra was thinking."""
+
+
+def wait_or_cancel(esp, fn, *args, **kwargs):
+    """fn(*args) - in button mode on a worker thread, while the kiosk is
+    watched: "CANCEL" (STOP tapped while thinking) or "REC:START" (the button
+    pressed again, to ask something new) raise Cancelled at once. The worker's
+    late result is simply dropped. Other modes call fn directly."""
+    if esp is None or not getattr(esp, "cancellable", False):
+        return fn(*args, **kwargs)
+    box = {}
+
+    def run():
+        try:
+            box["result"] = fn(*args, **kwargs)
+        except BaseException as exc:          # handed back to the caller below
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    last_hb = time.time()
+    while worker.is_alive():
+        if time.time() - last_hb > 2.0:       # the kiosk shows "PC offline" without these
+            esp.heartbeat()
+            last_hb = time.time()
+        ev = esp.next_event(0.05)
+        if ev is None or ev[0] != "line":
+            continue
+        line = ev[1]
+        if line == "CANCEL":
+            raise Cancelled("stopped")
+        if line == "REC:START":
+            esp.pending.append(ev)            # the main loop starts listening
+            raise Cancelled("new question")
+        if line.startswith("RFID:"):
+            esp.pending.append(ev)
+        elif line.startswith(("[esp]", "ERR")):
+            print(f"  kiosk: {line}")
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
 def deliver(result, server, esp=None, play=True, pc_audio=False, question=""):
     """Print the answer, put it on the TFT, and speak it.
 
@@ -856,7 +905,7 @@ def deliver(result, server, esp=None, play=True, pc_audio=False, question=""):
         return
     if esp:
         # 16-bit 16 kHz for the MAX98357A (the server's .s16 format)
-        pcm = fetch_audio(server, result["audio_id"], "s16")
+        pcm = wait_or_cancel(esp, fetch_audio, server, result["audio_id"], "s16")
         if pcm:
             esp.stopped = ""
             speaking = None
@@ -971,7 +1020,7 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
     which language it was in. The campus search and Gemma work in English; the
     answer comes back in the visitor's language.
     """
-    q = heard if heard and "english" in heard else understand(server, question)
+    q = heard if heard and "english" in heard else wait_or_cancel(esp, understand, server, question)
     lang, english = q.get("language", "en"), q.get("english") or question
     style = q.get("style", "mixed")      # Kanglish/Hinglish, or plain Kannada/Hindi
     print(f"\n  you    > {question}")
@@ -981,9 +1030,11 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
         if not show_native(esp, "Q", question, "", lang):
             esp.question(q.get("display") or question)   # shown now, while the answer is prepared
     t0 = time.time()
-    result = ask_campus_platform(server, english, lang, style)
+    # Small talk ("hi, how are you?") goes straight to the server: no campus search.
+    result = None if smalltalk.kind(english) else wait_or_cancel(esp, ask_campus_platform, server, english, lang, style)
     if result is None:
-        result = ask_text(server, english, session) if lang == "en" else ask_text(server, english, session, lang, style)
+        result = wait_or_cancel(esp, ask_text, server, english, session) if lang == "en" \
+            else wait_or_cancel(esp, ask_text, server, english, session, lang, style)
     print(f"           ({time.time() - t0:.1f}s)")
     deliver(result, server, esp, play, pc_audio, question)
     # Routes and plans open their QR by themselves, unless STOP or SHOW QR was pressed.
@@ -1220,7 +1271,7 @@ def answer_kiosk_recording(server, esp, raw, kiosk_bytes, kiosk_ms, args, pc_aud
 
     esp.status("PROCESSING")
     t0 = time.time()
-    heard = transcribe(server, audio, KIOSK_MIC_RATE)
+    heard = wait_or_cancel(esp, transcribe, server, audio, KIOSK_MIC_RATE)
     print(f"  [sarvam {time.time() - t0:.1f}s]", end=" ")
     if not heard.get("ok"):
         print(f"speech-to-text failed: {heard.get('error')}")
@@ -1259,6 +1310,7 @@ def run_button_mode(server, esp, args, mic=None):
     print(f"Microphone: {'PC - ' + mic.name if mic else 'kiosk INMP441'}")
     print("\nReady. Hold the button on the kiosk, ask your question, then let go.  Ctrl+C to quit.")
     attendance, attendance_off = rfid_attendance()
+    esp.cancellable = True
     esp.status("ready")
     esp.heartbeat()
     rec, rec_last, last_hb, last_wave = None, 0.0, time.time(), 0.0
@@ -1316,6 +1368,8 @@ def run_button_mode(server, esp, args, mic=None):
                 try:
                     answer_kiosk_recording(server, esp, rec or bytearray(), kiosk_bytes, kiosk_ms,
                                            args, mic.stop() if mic else None)
+                except Cancelled as why:
+                    print(f"  (stopped: {why} - ready for the next question)")
                 except Exception as exc:
                     print(f"  Failed: {exc}")
                     esp.status("server error")

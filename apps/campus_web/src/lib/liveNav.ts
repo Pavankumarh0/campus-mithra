@@ -139,3 +139,18 @@ export function progress(map: CampusMap, live: LiveRoute, p: PlanPoint): Progres
     arrived,
   };
 }
+
+/** The live route cut where the walker is, like a phone maps app: the part
+ *  still ahead (drawn blue, starting at the walker) and the part already
+ *  walked (drawn grey). */
+export function splitRoute(live: LiveRoute, alongM: number): { ahead: PlanPoint[]; walked: PlanPoint[] } {
+  const pts = live.points, cum = live.cumulativeM;
+  if (pts.length < 2) return { ahead: pts, walked: [] };
+  let i = 1;
+  while (i < pts.length - 1 && cum[i] <= alongM) i++;
+  const seg = cum[i] - cum[i - 1];
+  const t = seg <= 0 ? 0 : Math.max(0, Math.min(1, (alongM - cum[i - 1]) / seg));
+  const a = pts[i - 1], b = pts[i];
+  const cut = { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) };
+  return { ahead: [cut, ...pts.slice(i)], walked: [...pts.slice(0, i), cut] };
+}

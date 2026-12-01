@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
@@ -140,7 +141,20 @@ class _RoutePlannerState extends State<RoutePlanner> {
         return;
       }
       if (!mounted || !_liveWanted) return;
-      _gpsSub = Geolocator.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 2)).listen(
+      // Fast first fix: the phone's last known position at once, then a quick
+      // network fix, while the precise GPS stream below takes over.
+      unawaited(Geolocator.getLastKnownPosition().then((p) {
+        if (p != null && mounted && _fix == null) _onFix(p);
+      }).catchError((Object _) {}));
+      unawaited(Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 5)),
+      ).then((p) {
+        if (mounted && (_fix == null || p.accuracy < _fix!.accuracy)) _onFix(p);
+      }).catchError((Object _) {}));
+      final settings = defaultTargetPlatform == TargetPlatform.android
+          ? AndroidSettings(accuracy: LocationAccuracy.best, distanceFilter: 1, intervalDuration: const Duration(seconds: 1))
+          : const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 1);
+      _gpsSub = Geolocator.getPositionStream(locationSettings: settings).listen(
         _onFix,
         onError: (Object _) { if (mounted) setState(() => _gps = _Gps.error); },
       );
@@ -242,7 +256,9 @@ class _RoutePlannerState extends State<RoutePlanner> {
     final here = _liveWanted ? _here : null;
     final prog = live != null && here != null ? progress(map, live, here) : null;
     final satellite = googleMapsEnabled && map.geo != null && _satellite;
-    final routePoints = live?.points ?? (navigating ? null : route?.nodeIds.map((id) => PlanPoint(map.node(id)!.x, map.node(id)!.y)).toList());
+    // While walking, the blue line starts where you are and shrinks behind you.
+    final split = live != null && prog != null ? splitRoute(live, prog.alongM) : null;
+    final routePoints = split?.ahead ?? live?.points ?? (navigating ? null : route?.nodeIds.map((id) => PlanPoint(map.node(id)!.x, map.node(id)!.y)).toList());
     final stale = (widget.initialTo != null && to == null && _to == null) || (widget.initialFrom != null && from == null && _from == null);
     final arrived = _plan?.status == PlanStatus.arrived || (prog?.arrived ?? false);
 
@@ -283,6 +299,7 @@ class _RoutePlannerState extends State<RoutePlanner> {
             map: map,
             buildings: widget.data.buildings,
             routePoints: routePoints,
+            walkedPoints: split?.walked,
             startNodeId: navigating ? null : from?.nodeId,
             endNodeId: to?.nodeId,
             highlightBuildingId: to?.buildingId,
@@ -304,7 +321,7 @@ class _RoutePlannerState extends State<RoutePlanner> {
               highlightBuildingId: to?.buildingId,
               onBuildingTap: navigating ? null : (b) => _choose(() => _to = _known(b.id)),
               me: here,
-              livePath: live?.points,
+              livePath: split?.ahead ?? live?.points,
             ),
           );
 

@@ -30,7 +30,11 @@ class SatelliteCampusMap extends StatefulWidget {
     this.follow,
     this.nav = false,
     this.bearing,
+    this.walkedPoints,
   });
+
+  /// The part of the route already walked (navigation): drawn grey.
+  final List<PlanPoint>? walkedPoints;
 
   /// Direction of travel (degrees from north): the navigation camera faces it.
   final double? bearing;
@@ -143,6 +147,9 @@ class _SatelliteCampusMapState extends State<SatelliteCampusMap> {
             width: e.accessible ? 4 : 3,
             patterns: e.accessible ? const [] : [PatternItem.dash(8), PatternItem.gap(8)],
           ),
+      if ((widget.walkedPoints?.length ?? 0) > 1)
+        Polyline(polylineId: const PolylineId('route-walked'), points: [for (final p in widget.walkedPoints!) _ll(p)],
+            color: const Color(0xFF9AA0A6), width: widget.follow != null ? 14 : 8, zIndex: 4),
       if ((widget.routePoints?.length ?? 0) > 1) ...[
         Polyline(polylineId: const PolylineId('route-outline'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF1A5FB4) : Brand.ink, width: widget.nav ? (widget.follow != null ? 22 : 12) : 10, zIndex: 5),
         Polyline(polylineId: const PolylineId('route'), points: [for (final p in widget.routePoints!) _ll(p)], color: widget.nav ? const Color(0xFF4C8DF6) : Brand.sun, width: widget.nav ? (widget.follow != null ? 15 : 8) : 6, zIndex: 6),

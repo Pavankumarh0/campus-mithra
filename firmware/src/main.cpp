@@ -56,6 +56,7 @@
  *   MIC:<n>\n<n bytes>     n bytes of signed 16-bit little-endian mono PCM, 16 kHz
  *   REC:END <bytes> <ms>   button released: the recording is complete
  *   REC:CANCEL <reason>    recording discarded (too short); nothing to answer
+ *   CANCEL                 STOP (touch or button) while the PC was still answering: drop it
  *   RAW:<n>\n<n bytes>     MICRAW data
  *   C:<bytes>              credit: the PC may send this many more audio bytes
  *   DONE:<bytes>,<gaps>    playback finished; gaps = times the buffer ran dry
@@ -972,10 +973,12 @@ static void actionButton(int16_t y, const char *text, uint16_t fill) {
   tft.drawString(text, ACT_X + ACT_W / 2, y + ACT_H / 2 + 1, 2);
 }
 
-/* STOP while speaking, SHOW QR while an answer with a link is on screen. */
+/* STOP while thinking or speaking, SHOW QR while an answer with a link is on screen. */
+static bool answerCancelled = false;     // STOP while thinking: drop that answer if it still comes
+static bool recordAfterStop = false;     // talk button pressed while speaking: listen once quiet
 static void drawActions() {
   if (qrShown) return;
-  const bool stop = aud.active && !aud.stopping;
+  const bool stop = (aud.active && !aud.stopping) || state == ST_BUSY;
   const bool qr = pendingQr[0] && pageCountNow() > 0;
   tft.fillRect(0, BODY_Y, 128, SCREEN_H - BODY_Y, COL_BG);
   actStop = stop;
@@ -998,6 +1001,19 @@ static void stopSpeaking(const char *why) {
   talkLevel = 0.0f;
   setMood(MOOD_IDLE);
   drawTitleBar("stopped");
+  drawActions();
+}
+
+/* STOP (or the talk button) while the PC is still working on the answer: tell
+   the PC to drop it, and be ready for the next question at once. */
+static void cancelThinking() {
+  if (state != ST_BUSY) return;
+  Serial.println(F("CANCEL"));
+  answerCancelled = true;
+  state = ST_IDLE;
+  setMood(MOOD_IDLE);
+  bubbleMessage("Okay!", "Stopped. Hold the button and ask me something else.");
+  drawTitleBar("ready");
   drawActions();
 }
 
@@ -1246,6 +1262,8 @@ static void startRecording(bool fromButton, uint32_t limitMs) {
   levelSq = 0;
   levelN = 0;
   lastLevelMs = millis();
+  answerCancelled = false;
+  recordAfterStop = false;
   Serial.println(F("REC:START"));
   recStartMs = millis();
 }
@@ -1306,6 +1324,7 @@ static void stopRecording() {
   setMood(MOOD_THINK);
   drawThinkingBubble();
   drawTitleBar("PROCESSING");
+  drawActions();                               // STOP, while the PC works on it
 }
 
 /* Test only: stream the raw I2S words of both slots, so the PC can confirm
@@ -1422,13 +1441,19 @@ static void handleLine(char *line) {
     return;
   }
   if (strcmp(line, "IDLE") == 0) {
+    if (state == ST_RECORDING) return;          // already listening to the next question
     if (state == ST_BUSY) state = ST_IDLE;
     if (mood == MOOD_THINK || mood == MOOD_TALK) setMood(MOOD_IDLE);
     drawTitleBar("ready");
+    drawActions();
     return;
   }
 
   if (strncmp(line, "AUD:", 4) == 0) {
+    if (answerCancelled || state == ST_RECORDING) {     // the visitor already moved on
+      Serial.println(F("DONE:0,0,stopped"));
+      return;
+    }
     startAudio((uint32_t)strtoul(line + 4, nullptr, 10));
     return;
   }
@@ -1589,7 +1614,11 @@ static void onTap(uint16_t x, uint16_t y) {
     drawTitleBar(aud.active ? "SPEAKING" : "ready");
     return;
   }
-  if (actStop && inside(x, y, ACT_X, STOP_Y, ACT_W, ACT_H)) { stopSpeaking("stopped"); return; }
+  if (actStop && inside(x, y, ACT_X, STOP_Y, ACT_W, ACT_H)) {
+    if (aud.active) stopSpeaking("stopped");
+    else cancelThinking();                      // STOP while thinking
+    return;
+  }
   const int16_t qy = actStop ? QRB_Y : STOP_Y;
   if (actQr && inside(x, y, ACT_X, qy, ACT_W, ACT_H)) {
     if (aud.active) stopSpeaking("qr");
@@ -1763,14 +1792,19 @@ void loop() {
         startRecording(true, REC_MAX_MS);
       }
     } else if (aud.active) {
-      btnArmed = false;                        // a press while speaking stops the answer
-      Serial.println(F("[esp] button pressed - stopping the answer"));
+      btnArmed = false;                        // a press while speaking stops the answer...
+      Serial.println(F("[esp] button pressed - stopping the answer, then listening"));
       stopSpeaking("stopped");
-    } else if (state != ST_RECORDING) {
-      Serial.println(F("[esp] button pressed - ignored: still answering"));
+      recordAfterStop = true;                  // ...and listens once the speaker is quiet
+    } else if (state == ST_BUSY) {
+      btnArmed = false;                        // a press while thinking drops that question
+      Serial.println(F("[esp] button pressed - dropping the question, listening"));
+      cancelThinking();
+      if (pcAlive()) startRecording(true, REC_MAX_MS);
     }
   } else if (edge == -1) {
     btnArmed = true;
+    recordAfterStop = false;                   // let go before the speech stopped: nothing to record
     if (state == ST_RECORDING && recFromButton) {
       Serial.printf("[esp] button released after %lu ms\n", (unsigned long)(millis() - recStartMs));
       stopRecording();
@@ -1795,6 +1829,14 @@ void loop() {
   if (aud.active) {
     serviceAudio();
   } else {
+    if (recordAfterStop) {
+      recordAfterStop = false;
+      if (btnDown && state == ST_IDLE && pcAlive()) {
+        Serial.println(F("[esp] listening (interrupted the answer)"));
+        startRecording(true, REC_MAX_MS);
+        return;
+      }
+    }
     pollSerial();
   }
   pollTouch();

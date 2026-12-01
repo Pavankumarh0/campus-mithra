@@ -338,3 +338,15 @@ describe('places named in kiosk links and plans', async () => {
     expect(campusPath({ type: 'route', q: 'Central Library' })).toBe('/campus/route?q=Central+Library');
   });
 });
+
+describe('the route line while walking', async () => {
+  const { splitRoute } = await import('@/lib/liveNav');
+  const live = { points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }], cumulativeM: [0, 100, 150] } as Parameters<typeof splitRoute>[0];
+  it('starts the blue line at the walker and greys out what is behind', () => {
+    const s = splitRoute(live, 40);
+    expect(s.ahead).toEqual([{ x: 40, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }]);
+    expect(s.walked).toEqual([{ x: 0, y: 0 }, { x: 40, y: 0 }]);
+    expect(splitRoute(live, 120).ahead).toEqual([{ x: 100, y: 20 }, { x: 100, y: 50 }]);
+    expect(splitRoute(live, 0).walked).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }]);
+  });
+});

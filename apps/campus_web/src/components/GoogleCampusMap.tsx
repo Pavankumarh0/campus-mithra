@@ -66,7 +66,7 @@ function FitCampus({ map, focus, fit, nav, heading }: { map: GeoCampusMap; focus
 
 export function GoogleCampusMap({
   map, buildings, routePoints, markers = [], me, followMe = false, highlightBuildingIds = [], selectedId,
-  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children, nav = false, heading = null, fitTo = null,
+  onBuildingClick, onMapClick, editable = false, onBuildingMove, onNodeMove, onNodeClick, showNodes = false, className, children, nav = false, heading = null, fitTo = null, walkedPoints = null,
 }: {
   map: GeoCampusMap;
   buildings: Building[];
@@ -92,6 +92,8 @@ export function GoogleCampusMap({
   heading?: number | null;
   /** Frame the camera on these points (with some room around them) instead of the whole campus. */
   fitTo?: PlanPoint[] | null;
+  /** The part of the route already walked (navigation): drawn grey. */
+  walkedPoints?: PlanPoint[] | null;
 }) {
   const nodes = useMemo(() => new globalThis.Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
   const walkways = useMemo(() => map.edges.flatMap((e) => {
@@ -99,6 +101,7 @@ export function GoogleCampusMap({
     return a && b ? [{ e, path: [toLatLng(map, a), toLatLng(map, b)] }] : [];
   }), [map, nodes]);
   const route = useMemo(() => routePoints?.map((p) => toLatLng(map, p)) ?? null, [map, routePoints]);
+  const walked = useMemo(() => walkedPoints?.map((p) => toLatLng(map, p)) ?? null, [map, walkedPoints]);
   const fitBox = useMemo(() => {
     if (!fitTo?.length) return null;
     const m = 60 / map.metersPerUnit;   // 60 m around the places
@@ -166,6 +169,9 @@ export function GoogleCampusMap({
             </AdvancedMarker>
           ))}
 
+          {walked && walked.length > 1 && (
+            <Polyline path={walked} strokeColor="#9aa0a6" strokeWeight={followMe && me ? 14 : 8} strokeOpacity={1} clickable={false} zIndex={4} />
+          )}
           {route && route.length > 1 && (
             <>
               {/* While walking (street zoom) the line is as wide as the road. */}

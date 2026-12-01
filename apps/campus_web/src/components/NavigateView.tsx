@@ -10,7 +10,7 @@ import { GoogleCampusMap, googleMapsReady, type GeoMarker } from './GoogleCampus
 import { MY_LOCATION, PlaceSelect, useCampus } from './RoutePlanner';
 import { Spinner } from './ui';
 import { toLatLng, toPlan, type PlanPoint } from '@/lib/geo';
-import { progress, routeFromPosition, type Plan } from '@/lib/liveNav';
+import { progress, routeFromPosition, splitRoute, type Plan } from '@/lib/liveNav';
 import { findRoute } from '@/lib/navigation';
 import { useLivePosition } from '@/lib/useLivePosition';
 import { matchPlace } from '@/lib/place-match';
@@ -74,7 +74,11 @@ export function NavigateView({ initialFrom = '', initialTo = '', initialQuery = 
 
   // Live directions from the phone's position (same logic as the route planner).
   const navigating = from === MY_LOCATION && !!map?.geo;
-  const position = useLivePosition(navigating && !!toOpt);
+  // A shared route asks for the location the moment the page opens, while the
+  // campus map is still loading, so the first fix is usually there already.
+  const [exited, setExited] = useState(false);
+  const warmUp = !exited && !!(initialTo || initialQuery);
+  const position = useLivePosition((navigating && !!toOpt) || warmUp);
   const here = map?.geo && position.fix ? toPlan({ ...map, geo: map.geo }, position.fix) : null;
   const [plan, setPlan] = useState<Plan | null>(null);
   const lastPlanAt = useRef(0);
@@ -117,15 +121,17 @@ export function NavigateView({ initialFrom = '', initialTo = '', initialQuery = 
     );
   }
 
-  const start = () => { setBeforeStart(from); setFrom(MY_LOCATION); setEditing(false); setShowSteps(false); };
-  const exit = () => setFrom(beforeStart === MY_LOCATION ? '' : beforeStart);
+  const start = () => { setExited(false); setBeforeStart(from); setFrom(MY_LOCATION); setEditing(false); setShowSteps(false); };
+  const exit = () => { setExited(true); setFrom(beforeStart === MY_LOCATION ? '' : beforeStart); };
 
   const nodeAt = (id: string) => map.nodes.find((n) => n.id === id);
   const markers: MapMarker[] = [];
   if (fromOpt && !navigating) markers.push({ nodeId: fromOpt.nodeId, label: fromOpt.name, tone: 'start' });
   if (toOpt) markers.push({ nodeId: toOpt.nodeId, label: toOpt.name, tone: 'end' });
   const geoMarkers: GeoMarker[] = markers.flatMap((m) => { const n = nodeAt(m.nodeId); return n ? [{ point: n, tone: m.tone === 'end' ? 'end' as const : 'start' as const, label: m.label }] : []; });
-  const routePoints = live?.points ?? (!navigating ? route?.nodeIds.flatMap((id) => { const n = nodeAt(id); return n ? [n] : []; }) : null) ?? null;
+  // While walking, the blue line starts where you are and shrinks behind you.
+  const split = live && prog ? splitRoute(live, prog.alongM) : null;
+  const routePoints = split?.ahead ?? live?.points ?? (!navigating ? route?.nodeIds.flatMap((id) => { const n = nodeAt(id); return n ? [n] : []; }) : null) ?? null;
   const google = googleMapsReady(map);
 
   // --- what the banner and sheet say ------------------------------------------
@@ -162,14 +168,14 @@ export function NavigateView({ initialFrom = '', initialTo = '', initialQuery = 
       <div className="absolute inset-0">
         {google ? (
           <GoogleCampusMap map={map} buildings={campus.data!.buildings} routePoints={routePoints} markers={geoMarkers}
-            me={navigating && position.fix ? position.fix : null} followMe={navigating && !!position.fix} nav heading={heading}
+            me={navigating && position.fix ? position.fix : null} followMe={navigating && !!position.fix} nav heading={heading} walkedPoints={split?.walked ?? null}
             highlightBuildingIds={[toOpt?.buildingId].filter(Boolean) as string[]} onBuildingClick={navigating ? undefined : (id) => setTo(id)}
             className="h-full w-full" />
         ) : (
           <div className="grid h-full w-full place-items-center overflow-hidden bg-[#f3ede2] p-2 pb-56 pt-32">
             <CampusMap map={map} buildings={campus.data!.buildings} route={live ? null : route} markers={markers}
               highlightBuildingIds={[toOpt?.buildingId].filter(Boolean) as string[]} onBuildingClick={navigating ? undefined : (id) => setTo(id)}
-              title={map.name ?? 'Campus map'} me={navigating ? here : null} livePath={live?.points ?? null}
+              title={map.name ?? 'Campus map'} me={navigating ? here : null} livePath={split?.ahead ?? live?.points ?? null}
               className="max-h-full w-full" />
           </div>
         )}

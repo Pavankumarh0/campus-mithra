@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-import facts, language, llm, planner, speech
+import facts, language, llm, planner, smalltalk, speech
 from campus_time import campus_today
 from rag import Retriever
 from grounding import amounts_match_subject, correct_names, grounded_sources, has_conflicting_hours, verify_context_signature
@@ -171,6 +171,9 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
     q = (q or "").strip()
     if not q:
         return pack(q, UNHEARD, False)
+    chat = smalltalk.reply(q)
+    if chat:
+        return pack(q, chat, True, via="smalltalk")
     if GREET.match(q):
         if campus_context is not None:
             return pack(q, "Namaste! I can help with campus places, clubs, events, and notices.", True)
