@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-import agent, facts, language, llm, memory, planner, smalltalk, speech, vision
+import agent, facts, feedback, language, llm, memory, planner, smalltalk, speech, vision
 from campus_time import campus_today
 from rag import Retriever
 from grounding import amounts_match_subject, correct_names, grounded_sources, has_conflicting_hours, verify_context_signature
@@ -206,11 +206,16 @@ async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = 
         return pack(q, META["greeting"], True)
     if THANKS.match(q):
         return pack(q, "You're welcome! Ask me anything else about the campus.", True)
+    # What students have reported on this topic (website > Student voice), kept
+    # apart from the official knowledge base: see server/feedback.py.
+    voice = await asyncio.to_thread(feedback.section, q)
     exact = facts.answer(q)
-    if exact:
+    if exact and not voice:
         LAST_Q[sid] = q
         return pack(q, exact[0], True, [exact[1]], via="facts")
     hits = []
+    if exact:                                       # the official fact, then what students say
+        hits.append({"source": exact[1], "title": "Official college information", "text": exact[0]})
     kb_hits = []
     kb_relevant = False
     if campus_context is not None:
@@ -229,7 +234,9 @@ async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = 
         # The document the visitor showed the camera is evidence for questions about it.
         hits.insert(0, {"source": "your_document", "title": f"The {doc['kind']} you showed",
                         "text": f"{doc['summary']}\n{doc['text']}\nKey details: {'; '.join(doc['facts'])}"[:1500]})
-    relevant = live_relevant or kb_relevant or bool(doc)
+    if voice:
+        hits.append(voice)
+    relevant = live_relevant or kb_relevant or bool(doc) or bool(voice) or bool(exact)
     if not relevant:
         return pack(q, DONT_KNOW, False, via="unknown")
     if planner.enabled() and planner.is_task(q):
@@ -246,7 +253,8 @@ async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = 
     if has_conflicting_hours(hits):
         log.warning("declined answer because active sources conflict on hours")
         return pack(q, DONT_KNOW, False, via="conflict")
-    hits = llm.fit_context(hits)
+    # The student reports always stay (a long official context must not crowd them out).
+    hits = llm.fit_context([h for h in hits if h is not voice]) + ([voice] if voice else [])
     # Each section is labelled with its file, so Gemma can say which ones it used.
     today = campus_today()
     ctx = f"Current date in Asia/Kolkata: {today}.\n\n" + "\n\n".join(
@@ -281,6 +289,9 @@ async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = 
         return pack(q, DONT_KNOW, False, via="unknown")
     # Preserve only cited sources that were both retrieved and support the text.
     sources = [s for s in cited if s in sources] or sources
+    if voice and re.search(r"\bstudents? (?:have |had )?report", answer, re.I) and feedback.SOURCE not in sources:
+        sources.append(feedback.SOURCE)              # shown as its own source: student feedback
+    sources = list(dict.fromkeys(sources))
     LAST_Q[sid] = q
     log.info("answered from %s", ", ".join(sources))
     return pack(q, clean(answer), True, sources)

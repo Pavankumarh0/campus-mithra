@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { MessageSquareWarning } from 'lucide-react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
@@ -25,6 +26,7 @@ export const ADMIN_NAV: { href: string; label: string; icon: React.ReactNode; ro
   { href: '/admin/directory', label: 'Buildings & rooms', icon: <Building2 className="h-4 w-4" />, roles: ['admin'] },
   { href: '/admin/map', label: 'Campus map & routes', icon: <Map className="h-4 w-4" />, roles: ['admin'] },
   { href: '/admin/qr', label: 'QR codes', icon: <QrCode className="h-4 w-4" />, roles: ['admin'] },
+  { href: '/admin/feedback', label: 'Student feedback', icon: <MessageSquareWarning className="h-4 w-4" />, roles: ['admin'] },
   { href: '/admin/moderation', label: 'Moderation', icon: <ShieldAlert className="h-4 w-4" />, roles: ['admin'] },
   { href: '/admin/users', label: 'Users', icon: <Users className="h-4 w-4" />, roles: ['admin'] },
   { href: '/admin/kiosk', label: 'Kiosk', icon: <MonitorSmartphone className="h-4 w-4" />, roles: ['admin'] },

@@ -141,21 +141,31 @@ class _RoutePlannerState extends State<RoutePlanner> {
         return;
       }
       if (!mounted || !_liveWanted) return;
-      // Fast first fix: the phone's last known position at once, then a quick
-      // network fix, while the precise GPS stream below takes over.
+      // Fast first fix: the phone's last known position (only if it is from the
+      // last 10 seconds - an older one is where the phone WAS: a student who
+      // walked from the library to the placements office was shown at the
+      // library), then a quick network fix, until the precise GPS stream below
+      // gives its first reading. From then on only the GPS stream moves the dot.
+      var streaming = false;
       unawaited(Geolocator.getLastKnownPosition().then((p) {
-        if (p != null && mounted && _fix == null) _onFix(p);
+        if (p != null && mounted && _fix == null && !streaming &&
+            DateTime.now().difference(p.timestamp).abs() < const Duration(seconds: 10)) {
+          _onFix(p);
+        }
       }).catchError((Object _) {}));
       unawaited(Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium, timeLimit: Duration(seconds: 5)),
       ).then((p) {
-        if (mounted && (_fix == null || p.accuracy < _fix!.accuracy)) _onFix(p);
+        if (mounted && !streaming) _onFix(p);
       }).catchError((Object _) {}));
       final settings = defaultTargetPlatform == TargetPlatform.android
           ? AndroidSettings(accuracy: LocationAccuracy.best, distanceFilter: 1, intervalDuration: const Duration(seconds: 1))
           : const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 1);
       _gpsSub = Geolocator.getPositionStream(locationSettings: settings).listen(
-        _onFix,
+        (p) {
+          streaming = true;
+          _onFix(p);
+        },
         onError: (Object _) { if (mounted) setState(() => _gps = _Gps.error); },
       );
     } catch (_) {

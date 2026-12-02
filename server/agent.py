@@ -382,7 +382,13 @@ async def turn(sid: str, text: str, retriever, answer_question) -> dict:
         # a question about the college itself, or small talk: the usual checked answer
         stage = "planned" if s["plan"] else "empty"
         r = await answer_question(text, f"agent-{sid}")
-        if r.get("in_scope"):
+        if r.get("plan") and r.get("qr_url"):
+            # "Give me the plan for CSE admissions": the answer IS a plan - it becomes
+            # this visitor's plan, QR and all (it was spoken without its QR before).
+            s["plan"], s["link"] = r["plan"], r["qr_url"]
+            s["tasks"] = s["tasks"] or [{"task": _clip(st["do"], 70), "sensitive": False} for st in r["plan"]["steps"]]
+            out = _result(s, r["answer"], stage="planned", qr_auto=True, sources=r.get("sources") or [])
+        elif r.get("in_scope"):
             out = _result(s, r["answer"], stage=stage, sources=r.get("sources") or [])
         elif intent in ("plan", "add", "change"):
             out = _result(s, raw.get("clarify") or "Tell me what you'd like to get done, for example meet the principal "

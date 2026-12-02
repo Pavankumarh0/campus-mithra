@@ -24,6 +24,7 @@ STRICT RULES:
 8. Each CONTEXT section starts with its file name in square brackets. After your answer, add one final line exactly like:
    SOURCES: <file name>, <file name>
    listing only the files whose sections you actually used. Do not add this line when you reply NOT_IN_KB.
+9. A section named [student_feedback] holds reports written by students. It is NOT official college information and must never be stated as fact. If it is relevant to the question, keep the two apart: first say what the college's official information says (from the other sections), then say "Students have reported that ..." and summarize the reports fairly in one or two sentences. If no official section answers the question, say the college's official information does not cover it, then share what students have reported. You may use up to 90 words when both are given. Never name or guess who wrote a report.
 
 CONTEXT:
 {context}

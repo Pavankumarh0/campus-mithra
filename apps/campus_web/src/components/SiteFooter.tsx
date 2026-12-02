@@ -17,7 +17,7 @@ export function SiteFooter() {
               information kiosk at the Main Gate.
             </p>
           </div>
-          <FooterList title="Explore" links={[['/map', 'Campus map'], ['/directory', 'Buildings and rooms'], ['/events', 'Upcoming events'], ['/notices', 'Official notices'], ['/people', 'Find your people'], ['/quiz', 'Campus IQ']]} />
+          <FooterList title="Explore" links={[['/map', 'Campus map'], ['/directory', 'Buildings and rooms'], ['/events', 'Upcoming events'], ['/notices', 'Official notices'], ['/people', 'Find your people'], ['/quiz', 'Campus IQ'], ['/feedback', 'Student voice']]} />
           <div>
             <FooterList title="Students" links={[['/login', 'Sign in'], ['/app', 'Get the Android app'], ['/reports/new', 'Report an issue'], ['/community', 'Student community'], ['/people', 'Find your people']]} />
             <p className="mt-4 text-xs text-paper/60">Community posts are student opinions, not official college information.</p>

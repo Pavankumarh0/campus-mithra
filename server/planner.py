@@ -30,7 +30,7 @@ PROMPT = """You plan campus visits for parents and students at Bapuji Institute 
 The visitor says what they want to get done (one task or several: admission, fees, hostel, meeting an HOD, placements...).
 Make ONE journey that completes all of them:
 - Put steps in the order they must happen (for example document verification before fee payment).
-- Group work at the same place into one stop, so no place is visited twice.
+- One step per thing to do; steps at the same place come one after another, so no place is visited twice.
 - Otherwise order stops to avoid walking back and forth, starting from the Front Gate.
 - For each stop say exactly which documents or items to carry.
 Use ONLY the facts in CONTEXT, including the college's rules. Never invent fees, dates, room numbers, phone numbers or rules.
@@ -44,7 +44,7 @@ Return JSON only:
   "steps": [{{"do": "<what to do there, under 14 words>", "where": "<one place>", "bring": "<documents or items, or empty>"}}],
   "rules": ["<a college rule that applies, under 14 words>"],
   "contact": "<one office, phone or email from CONTEXT, or empty>"}}
-At most 6 steps and 3 rules.
+At most 8 steps and 3 rules.
 
 CONTEXT:
 {context}
@@ -89,7 +89,7 @@ async def make_plan(question: str, hits: list[dict]) -> dict | None:
         log.warning("OpenAI planner failed: %s", e)
         return None
     steps = [{"do": _clip(s.get("do"), 110), "where": _clip(s.get("where"), 60), "bring": _clip(s.get("bring"), 90)}
-             for s in raw.get("steps", [])[:6] if isinstance(s, dict) and s.get("do")]
+             for s in raw.get("steps", [])[:8] if isinstance(s, dict) and s.get("do")]
     if not steps:
         return None
     return {"title": _clip(raw.get("title") or question, 60), "summary": _clip(raw.get("summary"), 240), "steps": steps,

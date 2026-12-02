@@ -18,6 +18,7 @@ const NAV = [
   { href: '/quiz', label: 'Campus IQ', color: 'bg-sun' },
   { href: '/notices', label: 'Notices', color: 'bg-tangerine' },
   { href: '/community', label: 'Community', color: 'bg-sun' },
+  { href: '/feedback', label: 'Student voice', color: 'bg-bubblegum' },
 ];
 
 /** The burger: three thick bars, crossed when open. */

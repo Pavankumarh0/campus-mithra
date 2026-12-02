@@ -165,6 +165,16 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Student feedback about the college. Written and read only through the
+    // website's API (Admin SDK), so no browser or app ever reads the record of
+    // who wrote it (feedbackAuthors): administrators see it via /api/admin/feedback.
+    match /feedback/{feedbackId} {
+      allow read, write: if false;
+    }
+    match /feedbackAuthors/{feedbackId} {
+      allow read, write: if false;
+    }
+
     // Quiz answer keys are admin-only. Students interact through the trusted
     // API, which strips answers and scores submissions transactionally.
     match /quizQuestions/{questionId} {

@@ -5,8 +5,8 @@
 // and update the version and size here.
 export const ANDROID_APP = {
   href: '/downloads/campus-mithra.apk',
-  version: '1.1.3',
-  sizeMb: 53,
+  version: '1.2.0',
+  sizeMb: 54,
   // Without a Play Store listing the site's own page explains sideloading.
   page: '/app',
 };

@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 
 import 'core/config.dart';
 import 'core/deep_links.dart';
+import 'screens/feedback_screen.dart';
 import 'screens/attendance_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/community_screens.dart';
@@ -76,6 +77,7 @@ GoRouter buildRouter() => GoRouter(
     GoRoute(path: '/plan', builder: (_, s) => PlanScreen(data: s.uri.queryParameters['d'] ?? '')),
     GoRoute(path: '/people', builder: (_, _) => const FindPeopleScreen()),
     GoRoute(path: '/quiz', builder: (_, _) => const CampusIqScreen()),
+    GoRoute(path: '/feedback', builder: (_, _) => const FeedbackScreen()),
     GoRoute(
       path: '/place/:id',
       builder: (_, s) => _withId(s, (id) => PlaceScreen(id: id)),
