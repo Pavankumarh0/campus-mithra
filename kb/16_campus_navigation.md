@@ -1,7 +1,7 @@
 # Campus Map and Directions at BIET
 
 ## Campus layout
-The campus lies east of Shamanur Road. Going from Shamanur Road: the Administrative Block is on the west side nearest the road; the Textile block, IS department and canteen are in the middle and south; the Mechanical, Electrical and Civil block is to the north-east; and the Workshop and Laboratory block is beyond it to the east. Silverline Guest House is to the south-west, and Bapuji Polytechnic is south of the campus. Positions are from OpenStreetMap, checked 1 December 2026. Walking paths and gates inside the campus must be confirmed on site.
+The campus lies east of Shamanur Road. Going from Shamanur Road: the Administrative Block is on the west side nearest the road; the Textile block and IS department are in the middle and south; the S. S. Mallikarjun Cultural Centre, with the canteen just behind it, is on the east side towards the back gate; the Mechanical, Electrical and Civil block is to the north-east; and the Workshop and Laboratory block is beyond it to the east. Silverline Guest House is to the south-west, and Bapuji Polytechnic is south of the campus. Positions are from OpenStreetMap, checked 1 December 2026. Walking paths and gates inside the campus must be confirmed on site.
 
 ## Administrative Block
 The BIET Administrative Block is on the west side of campus, nearest Shamanur Road, about 150 m west of the campus centre. The library is in this block, and the EC and CS departments are mapped in it. Source: OpenStreetMap and bietdvg.edu.
@@ -16,10 +16,10 @@ The IS department is mapped beside the Textile block, south of the campus centre
 The Mechanical, Electrical, Industrial Production and Civil departments are in one block on the north-east side of the campus, about 80 m from the centre. The Dr. A P J Abdul Kalam Seminar Hall is on the ground floor of the Mechanical department. Source: OpenStreetMap and bietdvg.edu.
 
 ## Where is the Textile department
-The BIET Textile Block is about 60 m south of the campus centre, next to the canteen side. Source: OpenStreetMap.
+The BIET Textile Block is about 60 m south of the campus centre. Source: OpenStreetMap.
 
 ## Where is the canteen
-The BIET canteen is on the east side of the campus, about 100 m from the centre and just east of the Textile block. Source: OpenStreetMap.
+The BIET canteen is just behind the S. S. Mallikarjun Cultural Centre, about 25 m to its north, on the east side of the campus. From the front gate it is about a 600 m walk east, roughly 8 minutes; from the back gate it is about 110 m. Source: the Campus Mithra campus map, updated 2 December 2026.
 
 ## Where are the workshops
 The BIET Workshop and Laboratory Block is on the north-east edge, about 120 m from the campus centre, beyond the Mechanical block. Source: OpenStreetMap.
@@ -31,4 +31,4 @@ The AI and ML department is in the AI and ML block (AI-IS block). Rooms are numb
 The room numbers of the principal's office, admission office, fee counter and examination section are not published by BIET. Ask at the Administrative Block on the Shamanur Road side of the campus.
 
 ## Where is the auditorium, sports ground and parking
-The S. S. Mallikarjun Cultural Centre is the auditorium and the cricket ground hosts Davana. Their exact map positions are Not publicly available in the open map data; the live campus map in Campus Mithra shows them once an administrator places them.
+The S. S. Mallikarjun Cultural Centre is the auditorium. It is on the east side of the campus, about a 600 m walk from the front gate, with the canteen just behind it; the cricket ground, which hosts Davana, is south of it. The live campus map in Campus Mithra shows the way to each of them. Parking positions are Not publicly available.

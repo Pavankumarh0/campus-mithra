@@ -57,6 +57,8 @@
  *   REC:END <bytes> <ms>   button released: the recording is complete
  *   REC:CANCEL <reason>    recording discarded (too short); nothing to answer
  *   CANCEL                 STOP (touch or button) while the PC was still answering: drop it
+ *   FEAT:<planner|off>     the visitor opened AI Planner from FEATURES, or left it
+ *   MODE:<planner|chat>    sent just before every REC:START: what the recording is for
  *   RAW:<n>\n<n bytes>     MICRAW data
  *   C:<bytes>              credit: the PC may send this many more audio bytes
  *   DONE:<bytes>,<gaps>    playback finished; gaps = times the buffer ran dry
@@ -124,6 +126,10 @@ static uint32_t messageCount = 0;
 // change; the next bubble screen (button press, answer...) redraws the face,
 // and the QR goes back to the idle screen after QR_SHOW_MS.
 static bool qrShown = false;
+// Features (bottom-left button): a menu of extra modes. AI Planner turns a
+// spoken list of things to do into a checked, ordered journey with a QR.
+static bool plannerMode = false;         // Features > AI Planner is on
+static bool featuresOpen = false;        // the Features menu is in the bubble
 static uint32_t qrSinceMs = 0;
 static const uint32_t QR_SHOW_MS = 120000;
 
@@ -301,6 +307,7 @@ static const int16_t BAR_H = 36;             // two lines: the college in full, 
 
 static void drawTitleBar(const char *status) {
   if (qrShown) return;                          // the QR uses the whole screen
+  if (plannerMode && strcmp(status, "ready") == 0) status = "AI Planner";
   tft.fillRect(0, 0, SCREEN_W, BAR_H, COL_CARD);
   const char *name = "Bapuji Institute of Engineering and Technology";
   tft.setTextDatum(MC_DATUM);
@@ -449,6 +456,17 @@ static void drawBody() {
   tft.fillRoundRect(FACE_CX + 30, HEAD_Y + HEAD_H + 12, 12, 34, 6, COL_TEAL);
 }
 
+/* A shorter body, leaving room for the FEATURES button below it. */
+static void drawBodySmall() {
+  tft.fillRect(FACE_CX - 8, BODY_Y, 16, 5, COL_SAFF_D);                            // neck
+  tft.fillRoundRect(FACE_CX - 30, HEAD_Y + HEAD_H + 6, 60, 24, 10, COL_TEAL);
+  tft.fillRoundRect(FACE_CX - 42, HEAD_Y + HEAD_H + 10, 12, 18, 6, COL_TEAL);     // arms
+  tft.fillRoundRect(FACE_CX + 30, HEAD_Y + HEAD_H + 10, 12, 18, 6, COL_TEAL);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(COL_TEXT, COL_TEAL);
+  tft.drawString("M", FACE_CX, HEAD_Y + HEAD_H + 19, 2);
+}
+
 static void drawBuddy() {
   tft.fillRect(0, BAR_H, 128, SCREEN_H - BAR_H, COL_BG);
   // head
@@ -556,6 +574,7 @@ static void drawBubble() {
     drawBuddy();
   }
   thinkX = 0;                                   // whatever was in the bubble is gone
+  featuresOpen = false;                         // (drawFeatures sets it again)
   tft.fillRect(128, BAR_H, SCREEN_W - 128, SCREEN_H - BAR_H, COL_BG);
   tft.fillRoundRect(BUB_X, BUB_Y, BUB_W, BUB_H, BUB_R, COL_BUBBLE);
   tft.drawRoundRect(BUB_X, BUB_Y, BUB_W, BUB_H, BUB_R, COL_INK);
@@ -678,7 +697,7 @@ static void drawAnswerPage(int page) {
 static void drawThinkingBubble() {
   drawBubble();
   const int16_t y = drawQuestionStrip() + 6;
-  const char *msg = questionText[0] ? "Let me check" : "Hmm, one moment";
+  const char *msg = plannerMode ? "Planning" : questionText[0] ? "Let me check" : "Hmm, one moment";
   const uint8_t f = tft.textWidth(msg, 4) + 36 <= IN_W ? 4 : 2;
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(COL_INK, COL_BUBBLE);
@@ -777,7 +796,13 @@ static void showAnswer(const char *text) {
 
 // --- screens -------------------------------------------------------------------
 
+static void drawPlannerIntro() {
+  bubbleMessage("AI Planner", "Hold the button and say everything you need to do - e.g. meet the principal, "
+                              "check admission, visit CSE. I'll plan it and give you a QR.", COL_SAFF);
+}
+
 static void drawIdleBubble() {
+  if (plannerMode) { drawPlannerIntro(); return; }
   bubbleMessage("Hi! I'm Mithra", "Hold the button and ask me about admissions, fees, hostels, "
                                   "buses, placements or campus rules.");
 }
@@ -962,7 +987,7 @@ static KioskState state = ST_IDLE;
 // --- the answer's buttons ------------------------------------------------------
 static char pendingQr[464] = "";         // QU: - what SHOW QR opens
 static char pendingLabel[121] = "";
-static bool actStop = false, actQr = false;
+static bool actStop = false, actQr = false, actFeat = false;
 static int pageCountNow();
 
 static void actionButton(int16_t y, const char *text, uint16_t fill) {
@@ -973,19 +998,30 @@ static void actionButton(int16_t y, const char *text, uint16_t fill) {
   tft.drawString(text, ACT_X + ACT_W / 2, y + ACT_H / 2 + 1, 2);
 }
 
-/* STOP while thinking or speaking, SHOW QR while an answer with a link is on screen. */
+/* STOP while thinking or speaking, SHOW QR while an answer with a link is on
+   screen, and FEATURES (EXIT PLANNER inside the planner) at the bottom left
+   whenever Mithra is free. */
 static bool answerCancelled = false;     // STOP while thinking: drop that answer if it still comes
 static bool recordAfterStop = false;     // talk button pressed while speaking: listen once quiet
 static void drawActions() {
   if (qrShown) return;
   const bool stop = (aud.active && !aud.stopping) || state == ST_BUSY;
   const bool qr = pendingQr[0] && pageCountNow() > 0;
+  const bool feat = !stop && state == ST_IDLE;
   tft.fillRect(0, BODY_Y, 128, SCREEN_H - BODY_Y, COL_BG);
   actStop = stop;
   actQr = qr;
-  if (!stop && !qr) { drawBody(); return; }
-  if (stop) actionButton(STOP_Y, "STOP", COL_SAFF);
-  if (qr) actionButton(stop ? QRB_Y : STOP_Y, "SHOW QR", COL_TEAL);
+  actFeat = feat;
+  if (!stop && !qr && !feat) { drawBody(); return; }
+  if (stop) {
+    actionButton(STOP_Y, "STOP", COL_SAFF);
+    if (qr) actionButton(QRB_Y, "SHOW QR", COL_TEAL);
+    return;
+  }
+  if (qr) actionButton(STOP_Y, "SHOW QR", COL_TEAL);
+  else drawBodySmall();
+  if (feat) actionButton(QRB_Y, plannerMode ? "EXIT PLANNER" : featuresOpen ? "CLOSE" : "FEATURES",
+                         plannerMode ? COL_BUBBLE : COL_SUN);
 }
 
 /* STOP (or SHOW QR) while speaking: silence now, tell the PC (DONE ...,why) and
@@ -1015,6 +1051,69 @@ static void cancelThinking() {
   bubbleMessage("Okay!", "Stopped. Hold the button and ask me something else.");
   drawTitleBar("ready");
   drawActions();
+}
+
+// --- Features menu -------------------------------------------------------------
+// One row per feature. To add one later: a row here, and its id in openFeature().
+struct Feature { const char *id; const char *name; const char *blurb; uint16_t colour; };
+static const Feature FEATURES[] = {
+  {"planner", "AI Planner", "Say all you need to do - I plan your visit", COL_SUN},
+};
+static const int FEATURE_N = sizeof(FEATURES) / sizeof(FEATURES[0]);
+static const int16_t TILE_Y0 = IN_TOP + 32, TILE_H = 46, TILE_GAP = 6;
+
+static void drawFeatures() {
+  drawBubble();
+  featuresOpen = true;
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(COL_MINT_D, COL_BUBBLE);
+  tft.drawString("Features", IN_X, IN_TOP + 2, 4);
+  for (int i = 0; i < FEATURE_N; i++) {
+    const int16_t y = TILE_Y0 + i * (TILE_H + TILE_GAP);
+    if (y + TILE_H > IN_BOTTOM - 12) break;
+    tft.fillRoundRect(IN_X, y, IN_W, TILE_H, 8, FEATURES[i].colour);
+    tft.drawRoundRect(IN_X, y, IN_W, TILE_H, 8, COL_INK);
+    tft.setTextColor(COL_INK, FEATURES[i].colour);
+    tft.drawString(FEATURES[i].name, IN_X + 8, y + 5, 2);
+    tft.drawString(">", IN_X + IN_W - 14, y + 5, 2);
+    wrapPass(FEATURES[i].blurb, 0, 1, IN_W - 16, 2, true, IN_X + 8, y + 24, COL_INK, FEATURES[i].colour);
+  }
+  tft.setTextDatum(BL_DATUM);
+  tft.setTextColor(COL_MUTE, COL_BUBBLE);
+  tft.drawString("Tap a feature. More coming soon.", IN_X, IN_BOTTOM, 1);
+  drawTitleBar("features");
+  drawActions();
+}
+
+/* Back to whatever the bubble showed before the menu. */
+static void closeFeatures() {
+  featuresOpen = false;
+  if (pageCount > 0) drawAnswerPage(pageShown < 0 ? 0 : pageShown);
+  else drawIdleBubble();
+  drawTitleBar("ready");
+  drawActions();
+}
+
+static void openFeature(const char *id) {
+  if (strcmp(id, "planner") == 0) {
+    plannerMode = true;
+    pendingQr[0] = '\0';                       // a new visitor's plan starts empty
+    questionText[0] = '\0';
+    answerSource[0] = '\0';
+    pageCount = 0;
+    Serial.println(F("FEAT:planner"));
+    setMood(MOOD_HAPPY);
+    drawPlannerIntro();
+    drawTitleBar("ready");
+    drawActions();
+  }
+}
+
+static void exitPlanner() {
+  plannerMode = false;
+  Serial.println(F("FEAT:off"));
+  pendingQr[0] = '\0';
+  drawIdleScreen();
 }
 
 static void startAudio(uint32_t bytes) {
@@ -1254,7 +1353,7 @@ static void startRecording(bool fromButton, uint32_t limitMs) {
   state = ST_RECORDING;
   recFromButton = fromButton;
   recLimitMs = limitMs;
-  drawListening(fromButton ? "Listening... speak now" : "Test recording...");
+  drawListening(!fromButton ? "Test recording..." : plannerMode ? "Tell me your plan" : "Listening... speak now");
   micFlush();                      // drop audio captured before the press
   dcX = dcY = 0.0f;
   recBytes = 0;
@@ -1264,6 +1363,7 @@ static void startRecording(bool fromButton, uint32_t limitMs) {
   lastLevelMs = millis();
   answerCancelled = false;
   recordAfterStop = false;
+  Serial.println(plannerMode ? F("MODE:planner") : F("MODE:chat"));   // the PC follows the kiosk
   Serial.println(F("REC:START"));
   recStartMs = millis();
 }
@@ -1624,6 +1724,21 @@ static void onTap(uint16_t x, uint16_t y) {
     if (aud.active) stopSpeaking("qr");
     drawQr(pendingQr, pendingLabel);
     Serial.println(F("[esp] QR shown (button)"));
+    return;
+  }
+  if (actFeat && inside(x, y, ACT_X, QRB_Y, ACT_W, ACT_H)) {   // FEATURES / CLOSE / EXIT PLANNER
+    if (plannerMode) exitPlanner();
+    else if (featuresOpen) closeFeatures();
+    else drawFeatures();
+    return;
+  }
+  if (featuresOpen && x >= BUB_X) {                        // a feature tile
+    for (int i = 0; i < FEATURE_N; i++) {
+      if (inside(x, y, IN_X, TILE_Y0 + i * (TILE_H + TILE_GAP), IN_W, TILE_H)) {
+        openFeature(FEATURES[i].id);
+        return;
+      }
+    }
     return;
   }
   if (x >= BUB_X && pageCount > 1 && !aud.active) {       // tap the answer: next page

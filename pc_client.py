@@ -33,6 +33,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 import wave
 from ctypes import wintypes
 from pathlib import Path
@@ -595,6 +596,8 @@ class Esp32Link:
         self._rx = bytearray()
         self.pending = []           # events read while waiting, for the main loop
         self.cancellable = False    # button mode: STOP / a new press cancels the answer
+        self.mode = "chat"          # "planner": Features > AI Planner is open on the kiosk
+        self.plan_session = ""      # the planner's memory on the server, one per visitor
         self.ser = serial.Serial()
         self.ser.port, self.ser.baudrate, self.ser.timeout = port, baud, 0.05
         self.ser.dtr = False
@@ -865,7 +868,7 @@ def wait_or_cancel(esp, fn, *args, **kwargs):
         if line == "REC:START":
             esp.pending.append(ev)            # the main loop starts listening
             raise Cancelled("new question")
-        if line.startswith("RFID:"):
+        if line.startswith(("RFID:", "MODE:", "FEAT:")):
             esp.pending.append(ev)
         elif line.startswith(("[esp]", "ERR")):
             print(f"  kiosk: {line}")
@@ -993,6 +996,29 @@ def ask_text(server, question, session, language="en", style="mixed"):
     return r.json()
 
 
+def agent_turn(server, text, session, language="en", style="mixed"):
+    """AI Planner: one turn of the visitor's multi-step plan (server/agent.py)."""
+    body = {"text": text, "session": session or "kiosk-plan", "language": language, "style": style}
+    r = http().post(f"{server}/api/agent", json=body, timeout=180)
+    r.raise_for_status()
+    return r.json()
+
+
+def set_kiosk_mode(esp, server, mode):
+    """The kiosk's Features menu: "planner" starts a fresh plan for a new visitor."""
+    mode = "planner" if mode == "planner" else "chat"
+    if mode == esp.mode and (mode == "chat" or esp.plan_session):
+        return
+    if esp.plan_session:                      # the last visitor's tasks are not kept
+        try:
+            http().post(f"{server}/api/agent", json={"session": esp.plan_session, "reset": True}, timeout=10)
+        except Exception:
+            pass
+    esp.mode = mode
+    esp.plan_session = f"kiosk-plan-{uuid.uuid4().hex[:8]}" if mode == "planner" else ""
+    print(f"\n  [features] {'AI Planner on' if mode == 'planner' else 'back to questions'}")
+
+
 def understand(server, text):
     """A typed question in any kiosk language (Kannada, Hindi, English, or a
     Kanglish/Hinglish mix): its language, English for the campus search and
@@ -1030,6 +1056,14 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
         if not show_native(esp, "Q", question, "", lang):
             esp.question(q.get("display") or question)   # shown now, while the answer is prepared
     t0 = time.time()
+    if esp and esp.mode == "planner":
+        # Features > AI Planner: the request becomes tasks, a checked journey and a QR.
+        result = wait_or_cancel(esp, agent_turn, server, english, esp.plan_session, lang, style)
+        print(f"           ({time.time() - t0:.1f}s) planner: {result.get('stage')}, tasks {result.get('tasks')}")
+        deliver(result, server, esp, play, pc_audio, question)
+        if result.get("qr_url") and result.get("qr_auto") and not getattr(esp, "stopped", ""):
+            esp.qr(result["qr_url"], result.get("qr_label", ""))
+        return
     # Small talk ("hi, how are you?") goes straight to the server: no campus search.
     result = None if smalltalk.kind(english) else wait_or_cancel(esp, ask_campus_platform, server, english, lang, style)
     if result is None:
@@ -1378,6 +1412,15 @@ def run_button_mode(server, esp, args, mic=None):
                     rec = None
                     esp.idle()
                     last_hb = time.time()
+            elif line.startswith("FEAT:"):
+                # Features menu: "FEAT:planner" opens the AI Planner (a new visitor),
+                # "FEAT:off" goes back to plain questions.
+                set_kiosk_mode(esp, server, line[5:])
+                if line[5:] == "planner" and esp.mode == "planner" and esp.plan_session:
+                    esp.plan_session = f"kiosk-plan-{uuid.uuid4().hex[:8]}"   # each opening: a fresh plan
+            elif line.startswith("MODE:"):
+                # Sent before every recording, so a restarted PC app follows the kiosk.
+                set_kiosk_mode(esp, server, line[5:])
             elif line.startswith("REC:CANCEL"):
                 print(f"  (recording discarded: {line[11:] or 'too short'} - hold the button while you speak)")
                 rec = None

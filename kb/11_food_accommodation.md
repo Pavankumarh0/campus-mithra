@@ -1,7 +1,7 @@
 # Food and Accommodation at BIET
 
 ## College canteen
-BIET has a canteen designed for about a thousand students and staff, with a steam kitchen, sterilised crockery and a bakery shop. It is near the Textile block, towards the east side of the campus. The menu, prices and opening hours are Not publicly available. Source: bietdvg.edu/campus-life and OpenStreetMap.
+BIET has a canteen designed for about a thousand students and staff, with a steam kitchen, sterilised crockery and a bakery shop. It is just behind the S. S. Mallikarjun Cultural Centre, on the east side of the campus, about a 600 m walk from the front gate. The menu, prices and opening hours are Not publicly available. Source: bietdvg.edu/campus-life and OpenStreetMap.
 
 ## Guest house for parents and visitors
 Silver-Line Guest House on campus accommodates visiting guests and parents. Tariff and booking details are Not publicly available; ask the institute office, 08192 222245. Source: bietdvg.edu/campus-life.

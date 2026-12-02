@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-import facts, language, llm, planner, smalltalk, speech
+import agent, facts, language, llm, planner, smalltalk, speech
 from campus_time import campus_today
 from rag import Retriever
 from grounding import amounts_match_subject, correct_names, grounded_sources, has_conflicting_hours, verify_context_signature
@@ -320,6 +320,32 @@ async def api_ask(body: Ask, request: Request):
                  qr_label="This answer on your phone")
     if body.session in ("kiosk", "pc") and r.get("audio_id") in AUDIO:
         kiosk_speech(AUDIO[r["audio_id"]])       # under way before the kiosk asks for it
+    return r
+
+
+class AgentTurn(BaseModel):
+    text: str = Field(default="", max_length=1000)
+    session: str = Field(default="kiosk-plan", max_length=80)
+    language: Literal["en", "kn", "hi"] = "en"
+    style: Literal["mixed", "native"] = "mixed"
+    reset: bool = False            # a new visitor: forget the last one's tasks
+
+
+@app.post("/api/agent")
+async def api_agent(body: AgentTurn):
+    """AI Planner (the kiosk's Features > AI Planner): one turn of a multi-step
+    visit plan. The text is English (see /api/understand); the reply comes back
+    in the visitor's language. The session keeps the tasks between turns."""
+    if body.reset:
+        agent.reset(body.session)
+    if not body.text.strip():
+        return {**agent.snapshot(body.session), "answer": "", "stage": "empty"}
+    out = await agent.turn(body.session, body.text, RET, answer_question)
+    r = pack(body.text, out["reply"], True, via="agent")      # no "this is from..." on a plan
+    r.update({k: v for k, v in out.items() if k != "reply"})
+    r = await localize(r, body.language, body.style)
+    if r.get("audio_id") in AUDIO:
+        kiosk_speech(AUDIO[r["audio_id"]])
     return r
 
 
