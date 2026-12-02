@@ -996,6 +996,26 @@ def ask_text(server, question, session, language="en", style="mixed"):
     return r.json()
 
 
+def standalone(server, session, text):
+    """The question with "it" / "there" / "and for ECE?" filled in from this
+    session's conversation (the server remembers it); unchanged on any error."""
+    try:
+        r = http().post(f"{server}/api/memory/standalone", json={"session": session, "text": text}, timeout=15)
+        r.raise_for_status()
+        return r.json().get("question") or text
+    except Exception:
+        return text
+
+
+def remember(server, session, question, answer):
+    """An answer from the campus platform, kept in the conversation too."""
+    try:
+        http().post(f"{server}/api/memory/remember",
+                    json={"session": session, "text": question, "answer": answer[:2000]}, timeout=5)
+    except Exception:
+        pass
+
+
 def agent_turn(server, text, session, language="en", style="mixed"):
     """AI Planner: one turn of the visitor's multi-step plan (server/agent.py)."""
     body = {"text": text, "session": session or "kiosk-plan", "language": language, "style": style}
@@ -1064,8 +1084,15 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
         if result.get("qr_url") and result.get("qr_auto") and not getattr(esp, "stopped", ""):
             esp.qr(result["qr_url"], result.get("qr_label", ""))
         return
+    # Like a normal chatbot, the conversation is remembered (server/memory.py):
+    # "where is it?" after asking about the library searches for the library.
+    full = english if smalltalk.kind(english) else wait_or_cancel(esp, standalone, server, session, english)
+    if full != english:
+        print(f"           (follow-up, understood as: {full})")
     # Small talk ("hi, how are you?") goes straight to the server: no campus search.
-    result = None if smalltalk.kind(english) else wait_or_cancel(esp, ask_campus_platform, server, english, lang, style)
+    result = None if smalltalk.kind(english) else wait_or_cancel(esp, ask_campus_platform, server, full, lang, style)
+    if result is not None:
+        remember(server, session, english, result.get("answer_en") or result.get("answer", ""))
     if result is None:
         result = wait_or_cancel(esp, ask_text, server, english, session) if lang == "en" \
             else wait_or_cancel(esp, ask_text, server, english, session, lang, style)

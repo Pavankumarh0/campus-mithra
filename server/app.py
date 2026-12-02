@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-import agent, facts, language, llm, planner, smalltalk, speech
+import agent, facts, language, llm, memory, planner, smalltalk, speech
 from campus_time import campus_today
 from rag import Retriever
 from grounding import amounts_match_subject, correct_names, grounded_sources, has_conflicting_hours, verify_context_signature
@@ -168,6 +168,24 @@ def extractive_answer(question: str, hits: list[dict]) -> tuple[str, str] | None
 
 
 async def answer_question(q: str, sid: str = "web", campus_context: list[dict] | None = None) -> dict:
+    """The answer, with the conversation remembered like a normal chatbot: a
+    follow-up ("and for ECE?", "when does it close?") is first made standalone
+    from what was said before, and every turn is kept for the next one."""
+    q = (q or "").strip()
+    recalled = memory.about_chat(sid, q)
+    if recalled:                                        # "what did I ask?", "say that again"
+        return pack(q, recalled, True, via="memory")
+    full = await memory.standalone(sid, q) if q else q
+    r = await _answer(full, sid, campus_context, history=memory.transcript(sid))
+    r["question"] = q                                   # what the visitor actually said
+    if full != q:
+        r["understood_as"] = full
+    if q and r.get("answer"):
+        memory.remember(sid, q, r["answer"])
+    return r
+
+
+async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = None, history: str = "") -> dict:
     q = (q or "").strip()
     if not q:
         return pack(q, UNHEARD, False)
@@ -193,8 +211,7 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
             for item in campus_context if clean(item.title) and clean(item.text)
         ]
     live_relevant = bool(hits)
-    prev = LAST_Q.get(sid)
-    rq = f"{prev} {q}" if prev and len(q.split()) <= 5 else q              # short follow-ups reuse the last topic
+    rq = q              # follow-ups were already made standalone from the conversation (memory)
     kb_hits, kb_relevant = await asyncio.to_thread(RET.search, rq)
     # The local approved KB complements, rather than bypasses, the authenticated
     # Firestore records supplied by the kiosk PC.
@@ -222,6 +239,10 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
     today = campus_today()
     ctx = f"Current date in Asia/Kolkata: {today}.\n\n" + "\n\n".join(
         f"[{h['source']}] {h['title']}\n{h['text']}" for h in hits)
+    if history:
+        # Only to understand what the visitor means; facts still come from the sections above.
+        ctx += ("\n\n[conversation] The conversation so far (not a source of facts; never cite it):\n"
+                + history[-1500:])
     retrieved = [h["source"] for h in hits]
     try:
         college = "Campus Mithra" if campus_context is not None else META["name"]
@@ -347,6 +368,33 @@ async def api_agent(body: AgentTurn):
     if r.get("audio_id") in AUDIO:
         kiosk_speech(AUDIO[r["audio_id"]])
     return r
+
+
+class Memo(BaseModel):
+    session: str = Field(max_length=80)
+    text: str = Field(default="", max_length=1000)
+    answer: str = Field(default="", max_length=2000)
+
+
+@app.post("/api/memory/standalone")
+async def api_standalone(body: Memo):
+    """A follow-up made standalone from this session's conversation, so the
+    kiosk's campus search (maps, events) understands "where is it?" too."""
+    return {"question": await memory.standalone(body.session, body.text)}
+
+
+@app.post("/api/memory/remember")
+async def api_remember(body: Memo):
+    """A turn answered somewhere else (the campus platform), kept in the conversation."""
+    memory.remember(body.session, body.text, body.answer)
+    return {"ok": True}
+
+
+@app.post("/api/memory/forget")
+async def api_forget(body: Memo):
+    """A new visitor: start the conversation afresh."""
+    memory.forget(body.session)
+    return {"ok": True}
 
 
 @app.post("/api/understand")
