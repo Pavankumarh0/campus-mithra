@@ -94,8 +94,9 @@ The visitor's TASKS:
 
 Make ONE journey that completes every task:
 - Put steps in the order they must happen (for example document verification before fee payment); otherwise keep the visitor's order unless walking back and forth would be needed.
-- Group tasks done at the same place into one stop, so no place is visited twice.
-- Say exactly what to do at each stop and what to carry.
+- One step per task (a task with two parts may be two steps), so the visitor sees every task.
+- Steps at the same place come one after another, so no place is visited twice.
+- Say exactly what to do in each step and what to carry.
 Use ONLY the facts in CONTEXT, including the college's rules. Never invent fees, dates, timings, room numbers, phone numbers or names.
 A task that names a department or place from the list below happens at that place (for example "visit the CSE department" -> "Department of Computer Science").
 When CONTEXT does not say where to go, use "Administration Block" and say to ask at the office.
@@ -108,7 +109,7 @@ Return JSON only:
   "steps": [{{"do": "<what to do there, under 14 words>", "where": "<one place>", "bring": "<documents or items, or empty>", "tasks": [<task numbers>]}}],
   "rules": ["<a college rule that applies, under 14 words>"],
   "contact": "<one office, phone or email from CONTEXT, or empty>"}}
-At most 6 steps and 2 rules. Every task number must appear in some step.
+At most 8 steps and 2 rules. Every task number must appear in some step.
 
 CONTEXT:
 {context}"""
@@ -228,24 +229,24 @@ async def _check_and_plan(s: dict, retriever) -> tuple[dict | None, list[str]]:
     numbered = "\n".join(f"{i}. {t['task']}" for i, t in enumerate(s["tasks"], 1))
     raw = await _ask_json(JOURNEY.format(tasks=numbered, places=planner.PLACES, context=context))
     steps = [{"do": _clip(x.get("do"), 110), "where": _clip(x.get("where"), 60), "bring": _clip(x.get("bring"), 90)}
-             for x in (raw.get("steps") or [])[:6] if isinstance(x, dict) and x.get("do")]
+             for x in (raw.get("steps") or [])[:8] if isinstance(x, dict) and x.get("do")]
     # The kiosk is at the Front Gate: "report at the kiosk" is not a stop. Then
     # one stop per place: the model sometimes lists the same building twice.
     tasks_text = " ".join(t["task"].lower() for t in s["tasks"])
     steps = [x for x in steps if not (_norm(x["where"]) in ("front gate", "kiosk") and "gate" not in tasks_text)]
-    merged: list[dict] = []
+    # Every task stays its own step (the phone shows each one, ticked off one by
+    # one); steps at the same place are put together, so each place is one stop.
+    order: list[str] = []
     for x in steps:
-        same = next((m for m in merged if _norm(m["where"]) == _norm(x["where"])), None)
-        if same is None:
-            merged.append(dict(x))
-            continue
-        same["do"] = _clip(same["do"].rstrip(".") + "; " + x["do"][:1].lower() + x["do"][1:], 140)
-        if x["bring"] and x["bring"].lower() not in same["bring"].lower():
-            same["bring"] = _clip(", ".join(b for b in (same["bring"], x["bring"]) if b), 110)
-    steps = merged
+        if _norm(x["where"]) not in order:
+            order.append(_norm(x["where"]))
+    steps = sorted(steps, key=lambda x: order.index(_norm(x["where"])))
     if not steps:
         return None, []
-    plan = {"title": _clip(raw.get("title") or "Your campus visit", 50), "summary": _clip(raw.get("summary"), 200),
+    n_stops, n_steps = len(order), len(steps)
+    summary = (f"{n_steps} step{'s' if n_steps != 1 else ''} at {n_stops} stop{'s' if n_stops != 1 else ''}, "
+               f"starting at {steps[0]['where'] or 'the Administration Block'}.")
+    plan = {"title": _clip(raw.get("title") or "Your campus visit", 50), "summary": summary,
             "steps": steps, "rules": [_clip(x, 110) for x in (raw.get("rules") or [])[:2] if x],
             "contact": _clip(raw.get("contact"), 90)}
     return plan, best[:3]                            # the files the journey was checked against
@@ -260,8 +261,14 @@ async def _replan(s: dict, retriever, lead: str, first: bool = False) -> dict:
         return _result(s, reply, stage="unplanned")
     s["plan"], s["sources"] = plan, sources
     s["link"] = planner.share_link("p", plan["title"], plan=plan)
-    stops = " ".join(f"{i}. {st['where']}: {st['do']}" for i, st in enumerate(plan["steps"], 1))
-    n = len(plan["steps"])
+    groups: list[dict] = []                         # one per stop, as the phone shows them
+    for st in plan["steps"]:
+        if groups and _norm(groups[-1]["where"]) == _norm(st["where"]):
+            groups[-1]["do"].append(st["do"].rstrip("."))
+        else:
+            groups.append({"where": st["where"], "do": [st["do"].rstrip(".")]})
+    stops = " ".join(f"{i}. {g['where']}: {'; '.join(g['do'])}." for i, g in enumerate(groups, 1))
+    n = len(groups)
     checked = "I checked the college information and planned" if first else "New plan:"
     reply = (f"{lead} {checked} {n} stop{'s' if n != 1 else ''}. {stops} Scan the QR code to continue on your phone."
              + (" You can add, remove or change anything." if first else ""))
