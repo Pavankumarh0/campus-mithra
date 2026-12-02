@@ -16,6 +16,9 @@ import numpy as np
 # The text area inside the speech bubble: IMG_W x IMG_H in firmware/src/main.cpp.
 W, H, MAX_PAGES = 160, 164, 8
 FONT = "Nirmala UI"
+# Text sizes in pixels (character height). Smaller = more words per page.
+ASKED_SIZE, QUESTION_SIZE, WAIT_SIZE = 11, 13, 17
+ANSWER_SIZES = (14, 12)          # the second only when the answer is long
 ASKED = {"kn": "ನೀವು ಕೇಳಿದ್ದು", "hi": "आपने पूछा"}
 WAIT = {"kn": "ಒಂದು ಕ್ಷಣ", "hi": "एक क्षण"}
 _INDIC = re.compile(r"[ऀ-ॿಀ-೿]")
@@ -130,19 +133,19 @@ def _question(c: _Canvas, question: str, lang: str) -> int:
     """Draws "You asked", the question (2 lines) and a rule; returns the y below."""
     if not question:
         return 0
-    c.font(12)
+    c.font(ASKED_SIZE)
     c.text(0, 0, ASKED.get(lang, "You asked"))
-    c.font(16)
+    c.font(QUESTION_SIZE)
     lines = _wrap(c, question)
     if len(lines) > 2:
         last = lines[1]
         while last and c.width(last + "...") > W:
             last = last[:-1]
         lines = [lines[0], last + "..."]
-    y = 15
+    y = _line_height(ASKED_SIZE)
     for line in lines:
         c.text(0, y, line)
-        y += _line_height(16)
+        y += _line_height(QUESTION_SIZE)
     return y
 
 
@@ -154,9 +157,9 @@ def question_page(question: str, lang: str) -> tuple[list[bytes], int]:
         y = _question(c, question, lang)
         c.g.GdiFlush()
         c.px[y + 1, :] = 90
-        c.font(22)
+        c.font(WAIT_SIZE)
         c.text(0, y + 8, WAIT.get(lang, "One moment"))
-        return [c.pack()], min(H - 8, y + 8 + _line_height(22) + 6)
+        return [c.pack()], min(H - 8, y + 8 + _line_height(WAIT_SIZE) + 6)
     finally:
         c.close()
 
@@ -168,7 +171,7 @@ def answer_pages(question: str, answer: str, lang: str) -> tuple[list[bytes], in
         c.clear()
         top = _question(c, question, lang)
         body_top = top + 5 if top else 0
-        for size in (18, 16):           # smaller only when the answer is long
+        for size in ANSWER_SIZES:       # smaller only when the answer is long
             lh = _line_height(size)
             per = max(1, (H - body_top) // lh)
             c.font(size)

@@ -67,6 +67,25 @@ def forget(sid: str) -> None:
     _S.pop(sid, None)
 
 
+# --- a document the visitor showed the camera (server/vision.py) ---------------
+_DOC_WORDS = re.compile(r"\b(document|receipt|form|paper|letter|certificate|notice|card|challan|bill|slip|"
+                        r"ticket|amount|due|date|paid|balance|reference|number|written|says?|mentioned)\b", re.I)
+
+
+def set_document(sid: str, doc: dict) -> None:
+    _session(sid)["document"] = doc
+
+
+def document(sid: str, question: str = "") -> dict | None:
+    """The last document shown, when the question is about it ("what is the
+    due date on it?", "is this receipt correct?")."""
+    s = _S.get(sid)
+    doc = s.get("document") if s and time.time() - s["seen"] <= SESSION_TTL else None
+    if doc and (not question or needs_context(question) or _DOC_WORDS.search(question)):
+        return doc
+    return None
+
+
 def transcript(sid: str, n: int = 4) -> str:
     """The last n turns, for a prompt."""
     return "\n".join(f"Visitor: {q}\nMithra: {a}" for q, a in turns(sid)[-n:])

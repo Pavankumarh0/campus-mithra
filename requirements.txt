@@ -12,4 +12,6 @@ edge-tts>=6.1
 # pc_client.py only (push-to-talk mic + USB link to the ESP32 kiosk)
 PyAudio>=0.2.14
 pyserial>=3.5
+# the kiosk camera: visitor greeting (face detection) and document photos
+opencv-python-headless>=4.9,<5
 scipy>=1.11

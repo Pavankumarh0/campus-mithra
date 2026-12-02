@@ -13,11 +13,11 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env", override=True)
 load_dotenv(ROOT / "kiosk" / ".env")
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-import agent, facts, language, llm, memory, planner, smalltalk, speech
+import agent, facts, language, llm, memory, planner, smalltalk, speech, vision
 from campus_time import campus_today
 from rag import Retriever
 from grounding import amounts_match_subject, correct_names, grounded_sources, has_conflicting_hours, verify_context_signature
@@ -75,6 +75,9 @@ async def lifespan(_: FastAPI):
         ROOT / "server" / ".cache", float(os.getenv("EMB_MIN_SCORE", "0.40")), float(os.getenv("TFIDF_MIN_SCORE", "0.08")))
     log.info("Knowledge base: %d chunks", len(RET.chunks))
     log.info("Speech-to-text provider: %s", speech.provider())
+    pruned = vision.prune()                       # visitors' document photos are not kept for long
+    if pruned:
+        log.info("Deleted %d chat folder(s) older than %s days", pruned, vision.KEEP_DAYS)
     # A no-op for Sarvam, which has no local model to load.
     warm = asyncio.create_task(asyncio.to_thread(speech.warmup))
     warm_llm = asyncio.create_task(llm.warmup())
@@ -176,7 +179,11 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
     if recalled:                                        # "what did I ask?", "say that again"
         return pack(q, recalled, True, via="memory")
     full = await memory.standalone(sid, q) if q else q
-    r = await _answer(full, sid, campus_context, history=memory.transcript(sid))
+    # The conversation goes to the model only for a follow-up: a standalone
+    # question ("how to go to the canteen") must not borrow the last answer's words.
+    history = memory.transcript(sid) if memory.needs_context(q) else ""
+    doc = memory.document(sid, q)        # "what is the due date on it?" after showing a receipt
+    r = await _answer(full, sid, campus_context, history=history, doc=doc)
     r["question"] = q                                   # what the visitor actually said
     if full != q:
         r["understood_as"] = full
@@ -185,7 +192,8 @@ async def answer_question(q: str, sid: str = "web", campus_context: list[dict] |
     return r
 
 
-async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = None, history: str = "") -> dict:
+async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = None, history: str = "",
+                  doc: dict | None = None) -> dict:
     q = (q or "").strip()
     if not q:
         return pack(q, UNHEARD, False)
@@ -217,7 +225,11 @@ async def _answer(q: str, sid: str = "web", campus_context: list[dict] | None = 
     # Firestore records supplied by the kiosk PC.
     known_sources = {(h["source"], h["title"]) for h in hits}
     hits.extend(h for h in kb_hits if (h["source"], h["title"]) not in known_sources)
-    relevant = live_relevant or kb_relevant
+    if doc:
+        # The document the visitor showed the camera is evidence for questions about it.
+        hits.insert(0, {"source": "your_document", "title": f"The {doc['kind']} you showed",
+                        "text": f"{doc['summary']}\n{doc['text']}\nKey details: {'; '.join(doc['facts'])}"[:1500]})
+    relevant = live_relevant or kb_relevant or bool(doc)
     if not relevant:
         return pack(q, DONT_KNOW, False, via="unknown")
     if planner.enabled() and planner.is_task(q):
@@ -316,6 +328,7 @@ class Understand(BaseModel):
 
 class Speak(BaseModel):
     text: str
+    language: Literal["en", "kn", "hi"] = "en"     # the voice to say it in
 
 
 @app.post("/api/speak")
@@ -325,7 +338,7 @@ async def api_speak(body: Speak):
     if not text:
         return {"audio_id": None}
     aid = uuid.uuid4().hex[:12]
-    AUDIO[aid] = {"text": text}
+    AUDIO[aid] = {"text": text} if body.language == "en" else {"text": text, "voice": language.voice(body.language)}
     while len(AUDIO) > 60:
         AUDIO.popitem(last=False)
     return {"audio_id": aid if TTS_ON else None}
@@ -365,6 +378,53 @@ async def api_agent(body: AgentTurn):
     r = pack(body.text, out["reply"], True, via="agent")      # no "this is from..." on a plan
     r.update({k: v for k, v in out.items() if k != "reply"})
     r = await localize(r, body.language, body.style)
+    if r.get("audio_id") in AUDIO:
+        kiosk_speech(AUDIO[r["audio_id"]])
+    return r
+
+
+@app.post("/api/vision")
+async def api_vision(file: UploadFile = File(...), session: str = Form("kiosk"), question: str = Form(""),
+                     language: str = Form("en"), style: str = Form("mixed")):
+    """A document held up to the kiosk camera: read it (OCR + understanding),
+    check it against the knowledge base, explain it, and keep the photo in the
+    visitor's chat so follow-up questions about it work."""
+    jpeg = await file.read()
+    question = (question or "").strip() or "What is this document and what should I do with it?"
+    lang = language if language in ("en", "kn", "hi") else "en"
+    style = style if style in ("mixed", "native") else "mixed"
+    if not jpeg or len(jpeg) > 6_000_000:
+        return await localize(pack(question, "I couldn't get a picture from the camera. Please try again.", False,
+                                   via="vision"), lang, style)
+    if not vision.enabled():
+        return await localize(pack(question, "Reading documents needs the vision service, which is not set up on this kiosk.",
+                                   False, via="vision"), lang, style)
+    try:
+        doc = await vision.read_document(jpeg, question)
+    except Exception as e:
+        log.warning("document reading failed: %s", e)
+        return await localize(pack(question, "I couldn't read the document right now. Please try again in a moment.",
+                                   False, via="vision"), lang, style)
+    if not doc["readable"]:
+        why = doc["problem"] or "I couldn't read it"
+        reply = (f"Sorry, {why[0].lower() + why[1:].rstrip('.')}. Hold the document flat, about 25 centimetres "
+                 "from the camera, in good light, and ask me again.")
+        return await localize(pack(question, reply, False, via="vision"), lang, style)
+    probe = f"{doc['kind']} {doc['title']} {doc['summary']} {question}"
+    hits, _ = await asyncio.to_thread(RET.search, probe, 6)
+    try:
+        out = await vision.explain(doc, question, hits)
+    except Exception as e:
+        log.warning("document explanation failed: %s", e)
+        out = {"answer": f"This looks like a {doc['kind']}. {doc['summary']}", "sources": [], "checks": []}
+    answer = out["answer"] or f"This looks like a {doc['kind']}. {doc['summary']}"
+    photo = vision.save_photo(session, jpeg, doc, answer)
+    memory.set_document(session, doc)
+    memory.remember(session, f"{question} (showing a {doc['kind']})", answer)   # the document itself: set_document
+    log.info("document %s read for %s; saved %s", doc["kind"], session, photo)
+    r = pack(question, answer, True, out["sources"], via="vision")
+    r.update(document={k: doc[k] for k in ("kind", "title", "summary", "facts")}, checks=out["checks"], photo=photo)
+    r = await localize(r, lang, style)
     if r.get("audio_id") in AUDIO:
         kiosk_speech(AUDIO[r["audio_id"]])
     return r

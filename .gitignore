@@ -7,6 +7,8 @@ __pycache__/
 *.py[cod]
 server/.cache/
 server/debug/
+# visitors' chats: document photos and what was read from them (kiosk PC only)
+server/chats/
 camera/captures/
 archive/camera/captures/
 

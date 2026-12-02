@@ -77,3 +77,20 @@
 #define RFID_SAME_CARD_MS   2000     // the same UID again within this = one tap
 #define RFID_QUEUE_LEN      8        // taps waiting for the PC while an answer is playing
 #define RFID_MAX_AGE_MS     120000   // taps older than this are dropped, not forwarded
+
+// ---------- CAMERA LINK (ESP32-CAM -> this board -> the PC) ----------
+// The ESP32-CAM (GC2145, ../camera) is wired here instead of having its own
+// USB cable. This board passes the PC's "CAM:<command>" lines to it and its
+// answers back: "CAM:<line>", and a picture as "CAMJPG:<n>" + n bytes.
+//   ESP32-CAM U0T (GPIO1) -> GPIO34 (UART1 RX; input-only pin, fine for RX)
+//   ESP32-CAM U0R (GPIO3) <- GPIO13 (UART1 TX)
+//   ESP32-CAM GND -> GND; its 5V from a 5 V supply (not this board's 3V3).
+// Take the ESP32-CAM off its USB programmer base: the base drives the same pins.
+#ifndef CAM_ENABLED
+#define CAM_ENABLED         1
+#endif
+#define CAM_UART_NUM        1
+#define CAM_RX_PIN          34
+#define CAM_TX_PIN          13
+#define CAM_BAUD            921600   // must equal the camera's Serial.begin
+#define CAM_RX_BUFFER       8192

@@ -58,6 +58,13 @@
  *   REC:CANCEL <reason>    recording discarded (too short); nothing to answer
  *   CANCEL                 STOP (touch or button) while the PC was still answering: drop it
  *   FEAT:<planner|off>     the visitor opened AI Planner from FEATURES, or left it
+ *   FEAT:scan              Features > Scan Document: the PC photographs and reads a document
+ *   PIC:GO / PIC:OK / PIC:NO <why>   replies to PIC: (PC -> ESP32: the photo, RGB565)
+ *   CHOSE:<0-2>            the option tapped after CHOOSE:<question>|<a>|<b>[|<c>] from the PC
+ *   CAM:<line>             a line from the camera (PONG CAM, ERR:..., [cam] ...)
+ *   CAMJPG:<n>\n<n bytes>  a picture from the camera
+ *   (PC -> ESP32: CAM:<command> is passed to the camera; CAM:ERR:busy while
+ *    speaking or recording)
  *   MODE:<planner|chat>    sent just before every REC:START: what the recording is for
  *   RAW:<n>\n<n bytes>     MICRAW data
  *   C:<bytes>              credit: the PC may send this many more audio bytes
@@ -130,6 +137,7 @@ static bool qrShown = false;
 // spoken list of things to do into a checked, ordered journey with a QR.
 static bool plannerMode = false;         // Features > AI Planner is on
 static bool featuresOpen = false;        // the Features menu is in the bubble
+static bool choiceOpen = false;          // CHOOSE: tiles are in the bubble (e.g. the document's language)
 static uint32_t qrSinceMs = 0;
 static const uint32_t QR_SHOW_MS = 120000;
 
@@ -575,6 +583,7 @@ static void drawBubble() {
   }
   thinkX = 0;                                   // whatever was in the bubble is gone
   featuresOpen = false;                         // (drawFeatures sets it again)
+  choiceOpen = false;                           // (drawChoice too)
   tft.fillRect(128, BAR_H, SCREEN_W - 128, SCREEN_H - BAR_H, COL_BG);
   tft.fillRoundRect(BUB_X, BUB_Y, BUB_W, BUB_H, BUB_R, COL_BUBBLE);
   tft.drawRoundRect(BUB_X, BUB_Y, BUB_W, BUB_H, BUB_R, COL_INK);
@@ -756,6 +765,60 @@ static void receiveImages(const char *args) {
     drawAnswerPage(0);
   }
   Serial.println(F("IMG:OK"));
+}
+
+/* PIC:<w>,<h>,<bytes> - the photo the visitor showed the camera (little-endian
+   RGB565 from camera_link.rgb565_thumbnail), drawn in the chat bubble while
+   Mithra reads it. Replies PIC:GO, then PIC:OK, or PIC:NO <why>. */
+static void receivePicture(const char *args) {
+  int w = 0, h = 0;
+  unsigned long bytes = 0;
+  if (sscanf(args, "%d,%d,%lu", &w, &h, &bytes) != 3 || w < 8 || h < 8 || w > IN_W ||
+      h > IN_BOTTOM - IN_TOP - 40 || bytes != (unsigned long)w * h * 2) {
+    Serial.println(F("PIC:NO bad header"));
+    return;
+  }
+  uint8_t *px = (uint8_t *)malloc(bytes);
+  if (!px) { Serial.println(F("PIC:NO memory")); return; }
+  Serial.println(F("PIC:GO"));
+  size_t got = 0;
+  uint32_t last = millis();
+  while (got < bytes) {
+    const size_t avail = Serial.available();
+    if (avail) {
+      got += Serial.read(px + got, avail < bytes - got ? avail : bytes - got);
+      last = millis();
+    } else if (millis() - last > 1500) {
+      free(px);
+      Serial.println(F("PIC:NO timeout"));
+      return;
+    } else {
+      delay(1);
+    }
+  }
+  clearImages();
+  questionText[0] = '\0';
+  answerSource[0] = '\0';
+  pageCount = 0;
+  drawBubble();
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(COL_MUTE, COL_BUBBLE);
+  tft.drawString("You showed me", IN_X, IN_TOP, 1);
+  const int16_t x = IN_X + (IN_W - w) / 2, y = IN_TOP + 12;
+  const bool swap = tft.getSwapBytes();
+  tft.setSwapBytes(true);
+  tft.pushImage(x, y, w, h, (uint16_t *)px);
+  tft.setSwapBytes(swap);
+  tft.drawRect(x - 1, y - 1, w + 2, h + 2, COL_INK);
+  free(px);
+  const int16_t ty = y + h + 8;
+  tft.setTextColor(COL_INK, COL_BUBBLE);
+  tft.drawString("Reading it", IN_X, ty, 2);
+  setMood(MOOD_THINK);
+  thinkX = IN_X + tft.textWidth("Reading it", 2) + 8;
+  thinkY = ty + tft.fontHeight(2) - 5;
+  drawThinkDots();
+  Serial.println(F("PIC:OK"));
 }
 
 static void showQuestion(const char *text) {
@@ -1058,6 +1121,7 @@ static void cancelThinking() {
 struct Feature { const char *id; const char *name; const char *blurb; uint16_t colour; };
 static const Feature FEATURES[] = {
   {"planner", "AI Planner", "Say all you need to do - I plan your visit", COL_SUN},
+  {"scan", "Scan Document", "Show a receipt, form or notice - I'll read it", COL_TEAL},
 };
 static const int FEATURE_N = sizeof(FEATURES) / sizeof(FEATURES[0]);
 static const int16_t TILE_Y0 = IN_TOP + 32, TILE_H = 46, TILE_GAP = 6;
@@ -1085,6 +1149,53 @@ static void drawFeatures() {
   drawActions();
 }
 
+// --- CHOOSE:<question>|<option>|<option>[|<option>] - one tap answers ------------
+// The PC asks (e.g. "Explain it in which language?|English|Kannada|Hindi"); the
+// tapped option comes back as CHOSE:<0-2>. The PC decides what no tap means.
+static const int CHOICE_MAX = 3;
+static char choiceText[CHOICE_MAX][24];
+static int choiceN = 0;
+static const int16_t CHOICE_Y0 = IN_TOP + 36, CHOICE_H = 44, CHOICE_GAP = 4;
+static const uint16_t CHOICE_COL[CHOICE_MAX] = {COL_SUN, COL_TEAL, COL_SAFF};
+
+static void drawChoice(const char *question) {
+  drawBubble();
+  choiceOpen = true;
+  wrapPass(question, 0, 2, IN_W, 2, true, IN_X, IN_TOP + 2, COL_MINT_D, COL_BUBBLE);
+  for (int i = 0; i < choiceN; i++) {
+    const int16_t y = CHOICE_Y0 + i * (CHOICE_H + CHOICE_GAP);
+    tft.fillRoundRect(IN_X, y, IN_W, CHOICE_H, 8, CHOICE_COL[i]);
+    tft.drawRoundRect(IN_X, y, IN_W, CHOICE_H, 8, COL_INK);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(COL_INK, CHOICE_COL[i]);
+    tft.drawString(choiceText[i], IN_X + IN_W / 2, y + CHOICE_H / 2 + 1, tft.textWidth(choiceText[i], 4) <= IN_W - 8 ? 4 : 2);
+  }
+  setMood(MOOD_HAPPY);
+  drawTitleBar("tap one");
+  drawActions();
+}
+
+static void askChoice(char *args) {
+  char *question = args;
+  choiceN = 0;
+  char *bar = strchr(args, '|');
+  while (bar && choiceN < CHOICE_MAX) {
+    *bar = '\0';
+    char *opt = bar + 1;
+    bar = strchr(opt, '|');
+    if (bar) *bar = '\0';
+    bool dropped;
+    sanitiseAscii(opt, choiceText[choiceN], sizeof choiceText[0], &dropped);
+    choiceN++;
+    if (bar) *bar = '|';                        // restore, so the next strchr finds it
+  }
+  if (choiceN < 2) { Serial.println(F("ERR:CHOOSE needs 2-3 options")); return; }
+  static char q[96];
+  bool dropped;
+  sanitiseAscii(question, q, sizeof q, &dropped);
+  drawChoice(q);
+}
+
 /* Back to whatever the bubble showed before the menu. */
 static void closeFeatures() {
   featuresOpen = false;
@@ -1094,7 +1205,9 @@ static void closeFeatures() {
   drawActions();
 }
 
+static void startScan();
 static void openFeature(const char *id) {
+  if (strcmp(id, "scan") == 0) { startScan(); return; }
   if (strcmp(id, "planner") == 0) {
     plannerMode = true;
     pendingQr[0] = '\0';                       // a new visitor's plan starts empty
@@ -1107,6 +1220,16 @@ static void openFeature(const char *id) {
     drawTitleBar("ready");
     drawActions();
   }
+}
+
+/* Scan Document: the PC counts down, takes the photo with the camera and reads it. */
+static void startScan() {
+  Serial.println(F("FEAT:scan"));
+  setMood(MOOD_LISTEN);
+  bubbleMessage("Show me", "Hold your document flat in front of the camera, about 25 cm away. "
+                           "I'll take the photo in a moment.", COL_TEAL);
+  drawTitleBar("CAMERA");
+  drawActions();
 }
 
 static void exitPlanner() {
@@ -1476,6 +1599,79 @@ static bool pcAlive() {
   return lastPcMs != 0 && millis() - lastPcMs < PC_ALIVE_MS;
 }
 
+// ---------------------------------------------------------------------------
+// Camera link: the ESP32-CAM on UART1 (config.h CAM_*). Only while nothing
+// else is on the USB link (no speech playing, no recording): the PC asks, the
+// camera answers, the answer is passed on whole.
+// ---------------------------------------------------------------------------
+#if CAM_ENABLED
+static HardwareSerial camSerial(CAM_UART_NUM);
+static char camLine[160];
+static size_t camLen = 0;
+
+static void camBegin() {
+  camSerial.setRxBufferSize(CAM_RX_BUFFER);           // must precede begin()
+  camSerial.begin(CAM_BAUD, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
+  Serial.printf("[esp] camera link: UART%d RX=GPIO%d TX=GPIO%d %d baud\n", CAM_UART_NUM, CAM_RX_PIN,
+                CAM_TX_PIN, CAM_BAUD);
+}
+
+/* JPG:<n> from the camera -> CAMJPG:<n> and the n bytes, straight through. */
+static void camForwardJpeg(size_t n) {
+  Serial.printf("CAMJPG:%u\n", (unsigned)n);
+  static uint8_t buf[1024];
+  size_t done = 0;
+  uint32_t last = millis();
+  while (done < n) {
+    const size_t avail = camSerial.available();
+    if (avail) {
+      size_t want = n - done;
+      if (want > avail) want = avail;
+      if (want > sizeof buf) want = sizeof buf;
+      const size_t got = camSerial.read(buf, want);
+      Serial.write(buf, got);
+      done += got;
+      last = millis();
+    } else if (millis() - last > 2000) {
+      break;
+    } else {
+      delayMicroseconds(200);
+    }
+  }
+  if (done < n) {                                   // keep the PC in step, then say why
+    memset(buf, 0, sizeof buf);
+    while (done < n) {
+      const size_t k = n - done < sizeof buf ? n - done : sizeof buf;
+      Serial.write(buf, k);
+      done += k;
+    }
+    Serial.println(F("CAM:ERR:picture cut short"));
+  }
+}
+
+static void pollCamera() {
+  while (camSerial.available()) {
+    const int c = camSerial.read();
+    if (c == '\n') {
+      if (camLen && camLine[camLen - 1] == '\r') camLen--;
+      camLine[camLen] = '\0';
+      if (!strncmp(camLine, "JPG:", 4)) {
+        camForwardJpeg(strtoul(camLine + 4, nullptr, 10));
+      } else if (camLen) {
+        bool text = true;                           // boot noise at the wrong baud is dropped
+        for (size_t i = 0; i < camLen && text; i++) text = camLine[i] >= 32 && camLine[i] < 127;
+        if (text) Serial.printf("CAM:%s\n", camLine);
+      }
+      camLen = 0;
+    } else if (camLen < sizeof camLine - 1) {
+      camLine[camLen++] = (char)c;
+    } else {
+      camLen = 0;
+    }
+  }
+}
+#endif
+
 static void handleLine(char *line) {
   size_t len = strlen(line);
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
@@ -1496,6 +1692,21 @@ static void handleLine(char *line) {
     if (line[4] == 'Q') { pendingQr[0] = '\0'; messageCount++; setMood(MOOD_THINK); }
     receiveImages(line + 4);
     drawTitleBar(line[4] == 'Q' ? "PROCESSING" : "answer");
+    return;
+  }
+  if (strncmp(line, "CHOOSE:", 7) == 0) { askChoice(line + 7); return; }
+  if (strncmp(line, "CAM:", 4) == 0) {             // for the camera (see the camera link)
+#if CAM_ENABLED
+    if (aud.active || state == ST_RECORDING) Serial.println(F("CAM:ERR:busy"));
+    else { camSerial.print(line + 4); camSerial.print('\n'); }
+#else
+    Serial.println(F("CAM:ERR:no camera link"));
+#endif
+    return;
+  }
+  if (strncmp(line, "PIC:", 4) == 0) {
+    receivePicture(line + 4);
+    drawTitleBar("READING");
     return;
   }
   if (strcmp(line, "BEEP") == 0) { playChime(); Serial.println(F("[esp] beep")); return; }
@@ -1732,13 +1943,32 @@ static void onTap(uint16_t x, uint16_t y) {
     else drawFeatures();
     return;
   }
-  if (featuresOpen && x >= BUB_X) {                        // a feature tile
-    for (int i = 0; i < FEATURE_N; i++) {
-      if (inside(x, y, IN_X, TILE_Y0 + i * (TILE_H + TILE_GAP), IN_W, TILE_H)) {
-        openFeature(FEATURES[i].id);
-        return;
-      }
+  if (choiceOpen && x >= BUB_X) {                          // CHOOSE: one of the tiles
+    // The nearest tile to the finger, so a tap between tiles or a little off
+    // (touch calibration is never perfect) still picks the one meant.
+    if (y < CHOICE_Y0 - 14) return;               // on the question, not a tile
+    int best = 0;
+    for (int i = 1; i < choiceN; i++) {
+      const int c = CHOICE_Y0 + i * (CHOICE_H + CHOICE_GAP) + CHOICE_H / 2;
+      const int b = CHOICE_Y0 + best * (CHOICE_H + CHOICE_GAP) + CHOICE_H / 2;
+      if (abs((int)y - c) < abs((int)y - b)) best = i;
     }
+    Serial.printf("CHOSE:%d\n", best);
+    choiceOpen = false;
+    bubbleMessage("Okay!", choiceText[best]);
+    drawTitleBar("ready");
+    return;
+  }
+  if (featuresOpen && x >= BUB_X) {                        // a feature tile
+    // The nearest tile, as for CHOOSE, but not on the heading or below the last tile.
+    if (y < TILE_Y0 - 14 || y > TILE_Y0 + FEATURE_N * (TILE_H + TILE_GAP) + 10) return;
+    int best = 0;
+    for (int i = 1; i < FEATURE_N; i++) {
+      const int c = TILE_Y0 + i * (TILE_H + TILE_GAP) + TILE_H / 2;
+      const int b = TILE_Y0 + best * (TILE_H + TILE_GAP) + TILE_H / 2;
+      if (abs((int)y - c) < abs((int)y - b)) best = i;
+    }
+    openFeature(FEATURES[best].id);
     return;
   }
   if (x >= BUB_X && pageCount > 1 && !aud.active) {       // tap the answer: next page
@@ -1876,6 +2106,9 @@ void setup() {
   if (micOk) micSlot = detectMicSlot();
   Serial.printf("[esp] talk button GPIO%d (hold to talk)\n", BTN_TALK);
   rfidBegin(onRfidCardDetected);
+#if CAM_ENABLED
+  camBegin();
+#endif
   // Holding the talk button while the board starts (1.5 s) calibrates the touch screen.
   if (digitalRead(BTN_TALK) == LOW) {
     const uint32_t t0 = millis();
@@ -1953,6 +2186,9 @@ void loop() {
       }
     }
     pollSerial();
+#if CAM_ENABLED
+    if (state != ST_RECORDING) pollCamera();       // a picture the PC asked for
+#endif
   }
   pollTouch();
 

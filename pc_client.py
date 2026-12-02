@@ -598,6 +598,11 @@ class Esp32Link:
         self.cancellable = False    # button mode: STOP / a new press cancels the answer
         self.mode = "chat"          # "planner": Features > AI Planner is open on the kiosk
         self.plan_session = ""      # the planner's memory on the server, one per visitor
+        self.cam = None             # camera_link: the ESP32-CAM or a webcam, if there is one
+        self.watcher = None         # camera_link.VisitorWatcher: greets a visitor who walks up
+        import queue
+        self.cam_inbox = queue.Queue()   # the camera's answers, passed on by the kiosk (CAM:, CAMJPG:)
+        self._wlock = threading.Lock()   # the watcher's thread sends too
         self.ser = serial.Serial()
         self.ser.port, self.ser.baudrate, self.ser.timeout = port, baud, 0.05
         self.ser.dtr = False
@@ -615,8 +620,9 @@ class Esp32Link:
 
     def _send(self, line):
         payload = line.replace("\r", " ").replace("\n", " ")
-        self.ser.write((payload + "\n").encode("utf-8", errors="replace"))
-        self.ser.flush()
+        with self._wlock:
+            self.ser.write((payload + "\n").encode("utf-8", errors="replace"))
+            self.ser.flush()
 
     def _fill(self):
         chunk = self.ser.read(max(1, self.ser.in_waiting))
@@ -631,7 +637,20 @@ class Esp32Link:
             if i >= 0:
                 line = bytes(self._rx[:i])
                 del self._rx[:i + 1]
-                return line.decode("ascii", errors="replace").strip()
+                line = line.decode("ascii", errors="replace").strip()
+                # The camera's traffic, passed on by the kiosk, goes to camera_link.KioskCam
+                # whoever is reading; everyone else only ever sees the kiosk's own lines.
+                if line.startswith("CAMJPG:"):
+                    try:
+                        n = int(line[7:])
+                    except ValueError:
+                        continue
+                    self.cam_inbox.put(("jpg", self._read_exact(n, timeout=5.0)))
+                    continue
+                if line.startswith("CAM:"):
+                    self.cam_inbox.put(("line", line[4:]))
+                    continue
+                return line
             if time.time() >= deadline:
                 return None
             self._fill()
@@ -648,6 +667,8 @@ class Esp32Link:
         return self._read_line(0.2) or ""
 
     def discard_input(self):
+        if self.cam is not None and getattr(self.cam, "busy", False):
+            return                  # a picture is on its way: do not cut it in half
         self.ser.reset_input_buffer()
         self._rx.clear()
 
@@ -706,6 +727,57 @@ class Esp32Link:
                 return False
         return False
 
+    def picture(self, jpeg, timeout=3.0):
+        """The photo the visitor showed the camera, in the chat bubble ("You
+        showed me", then "Reading it..."). False = older firmware, or no picture."""
+        import camera_link
+        thumb = camera_link.rgb565_thumbnail(jpeg, 150, 130)
+        if not thumb:
+            return False
+        w, h, data = thumb
+        self.discard_input()
+        self._send(f"PIC:{w},{h},{len(data)}")
+        sent, deadline = False, time.time() + timeout
+        while time.time() < deadline:
+            line = self._read_line(0.2) or ""
+            if line == "PIC:GO" and not sent:
+                self.ser.write(data)
+                self.ser.flush()
+                sent, deadline = True, time.time() + timeout
+            elif line == "PIC:OK":
+                return True
+            elif line.startswith(("PIC:NO", "ERR:")):
+                return False
+        return False
+
+    def choose(self, question, options, timeout=15.0, default=0):
+        """Tiles on the kiosk ("Explain it in which language?" English / Kannada /
+        Hindi); the index tapped, or `default` when nobody taps in time.
+        The talk button pressed meanwhile cancels (Cancelled), like STOP."""
+        opts = [re.sub(r"[|\r\n]+", " ", o)[:22] for o in options][:3]
+        self._send("CHOOSE:" + re.sub(r"[|\r\n]+", " ", question)[:90] + "|" + "|".join(opts))
+        end, last_hb = time.time() + timeout, time.time()
+        while time.time() < end:
+            if time.time() - last_hb > 2.0:
+                self.heartbeat()
+                last_hb = time.time()
+            ev = self.next_event(0.1)
+            if ev is None or ev[0] != "line":
+                continue
+            line = ev[1]
+            if line.startswith("CHOSE:"):
+                try:
+                    return max(0, min(len(opts) - 1, int(line[6:])))
+                except ValueError:
+                    continue
+            if line == "REC:START" or line == "CANCEL":
+                if line == "REC:START":
+                    self.pending.append(ev)
+                raise Cancelled("new question" if line == "REC:START" else "stopped")
+            if line.startswith(("MODE:", "FEAT:", "RFID:")):
+                self.pending.append(ev)
+        return default
+
     def pending_qr(self, url, label=""):
         """What the SHOW QR button opens for the current answer."""
         label = re.sub(r"[|\r\n]+", " ", label).strip()[:120]
@@ -761,6 +833,8 @@ class Esp32Link:
                 return True, note
             elif line.startswith("ERR:"):
                 return False, line[4:]
+            elif line.startswith(("CHOSE:", "FEAT:", "RFID:")):
+                self.pending.append(("line", line))     # a tap while speaking: not lost
             elif self.verbose:
                 print(f"    {line}")
         return False, f"timed out ({sent}/{len(pcm)} bytes sent)"
@@ -996,6 +1070,155 @@ def ask_text(server, question, session, language="en", style="mixed"):
     return r.json()
 
 
+# --- the camera: greeting visitors and reading documents ------------------------
+
+GREETING_EN = "Welcome to Campus Mithra! How can I help you today?"
+GREETING_KN = "ಕ್ಯಾಂಪಸ್ ಮಿತ್ರಾಗೆ ಸ್ವಾಗತ! ಇಂದು ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಬಹುದು?"
+_GREETING_PCM: dict[str, bytes] = {}
+
+# "check this receipt", "can you read my admission form", "what does this notice say"
+DOC_INTENT = re.compile(
+    r"\b(look at|read|check|scan|see|understand|explain|verify|what (?:is|does)|what's|tell me about|help me with)\b"
+    r".{0,30}\b(this|my|the|these)\s+(?:\w+\s+){0,2}(document|receipt|paper|papers|letter|certificate|form|marks ?card|"
+    r"challan|bill|notice|admit card|hall ticket|id card|slip|circular|offer letter|allotment)\b"
+    r"|\bcan you see (?:this|it|my)\b|\bshow(?:ing)? you (?:a|my|this|the)\b", re.I)
+
+
+def spoken(server, text, lang="en"):
+    """Speech for a fixed sentence, made once and reused (greeting, prompts)."""
+    key = f"{lang}:{text}"
+    if key not in _GREETING_PCM:
+        r = http().post(f"{server}/api/speak", json={"text": text, "language": lang}, timeout=60)
+        r.raise_for_status()
+        aid = r.json().get("audio_id")
+        _GREETING_PCM[key] = (fetch_audio(server, aid, "s16") if aid else None) or b""
+    return _GREETING_PCM[key]
+
+
+def greeting_audio(server, lang):
+    """The greeting's speech, made once and reused for every visitor."""
+    return spoken(server, GREETING_EN if lang == "en" else GREETING_KN, lang)
+
+
+LANG_CODES = ("en", "kn", "hi")
+LANG_NAMES = ("English", "Kannada", "Hindi")
+LANG_PROMPT = "Which language should I explain it in? Tap English, Kannada or Hindi."
+
+
+def choose_language(server, esp, default="en", play=True):
+    """The tiles, and the question said aloud; the language code chosen.
+    No tap within 15 seconds: the language the visitor spoke in."""
+    default = default if default in LANG_CODES else "en"
+    esp._send("CHOOSE:Explain it in which language?|" + "|".join(LANG_NAMES))
+    if play:
+        try:
+            pcm = spoken(server, LANG_PROMPT)
+            if pcm:
+                esp.stopped = ""
+                esp.play(pcm, bytes_per_second=32000)
+        except Exception as exc:
+            print(f"  (language prompt not spoken: {exc})")
+    for ev in list(esp.pending):                  # tapped while the prompt was spoken
+        if ev[0] == "line" and ev[1].startswith("CHOSE:"):
+            esp.pending.remove(ev)
+            return LANG_CODES[max(0, min(2, int(ev[1][6:] or 0)))]
+    return LANG_CODES[esp.choose("Explain it in which language?", LANG_NAMES, 15.0, LANG_CODES.index(default))]
+
+
+def greet_visitor(server, esp, args):
+    """A visitor walked up: a fresh chat for them, and a welcome in English and Kannada."""
+    args.session = f"kiosk-{uuid.uuid4().hex[:8]}"            # their own conversation memory
+    if esp.mode == "planner":
+        esp.plan_session = f"kiosk-plan-{uuid.uuid4().hex[:8]}"
+    print(f"\n  [camera] visitor at the kiosk - welcome (chat {args.session})")
+    if not show_native(esp, "A", "", f"{GREETING_EN}\n{GREETING_KN}", "kn"):
+        esp.answer(GREETING_EN)
+    esp.status("welcome")
+    if args.no_audio:
+        esp.status("ready")
+        return
+    try:
+        for lang in ("en", "kn"):
+            pcm = greeting_audio(server, lang)
+            if pcm:
+                esp.stopped = ""
+                esp.play(pcm, bytes_per_second=32000)
+            if esp.stopped:            # STOP, or the talk button: they want to talk
+                break
+    except Exception as exc:
+        print(f"  [camera] greeting not spoken: {exc}")
+    esp.status("ready")
+
+
+def scan_document(server, esp, question, session, lang="en", style="mixed", play=True, pc_audio=False):
+    """Photograph the document the visitor holds up, read it, check it against
+    the college information and explain it; the photo is kept in their chat."""
+    cam, watcher = esp.cam, esp.watcher
+    if cam is None:
+        result = {"answer": "My camera is not connected right now, so I can't read documents. "
+                            "You can still ask me anything about BIET.", "in_scope": False}
+        deliver(result, server, esp, play, pc_audio, question)
+        return
+    if watcher:
+        watcher.pause()
+    try:
+        esp.answer("Hold your document flat in front of the camera, about 25 cm away, in good light. "
+                   "Keep it still - taking the photo in 3 seconds.")
+        for n in (3, 2, 1):
+            esp.status(f"photo in {n}")
+            esp.beep()
+            wait_or_cancel(esp, time.sleep, 1.0)
+        import camera_link
+        cam.light(70)                          # the ESP32-CAM's white LED, for the document
+        time.sleep(0.25)
+        shots = []
+        for _ in range(2):                     # the sharper of two
+            jpeg = wait_or_cancel(esp, cam.snap, "SVGA", 88)
+            img = camera_link.decode(jpeg)
+            if img is not None:
+                shots.append((camera_link.sharpness(img), camera_link.brightness(img), jpeg))
+        cam.light(0)
+        if not shots:
+            esp.status("camera error")
+            deliver({"answer": "I couldn't get a picture from the camera. Please try again in a moment.",
+                     "in_scope": False}, server, esp, play, pc_audio, question)
+            return
+        sharp, light, jpeg = max(shots)
+        print(f"  [camera] document photo: {len(jpeg) // 1024} KB, sharpness {sharp:.0f}, brightness {light:.0f}")
+        if light < 30:
+            deliver({"answer": "It's too dark for me to read. Please hold the document in better light and ask again.",
+                     "in_scope": False}, server, esp, play, pc_audio, question)
+            return
+        esp.picture(jpeg)                      # "You showed me" + the photo
+        # The visitor picks the language of the explanation; it is then given
+        # in that language only (Kannada and Hindi in their own script, not mixed).
+        lang = choose_language(server, esp, lang, play)
+        style = "native" if lang != "en" else "mixed"
+        print(f"  [camera] explaining in {LANG_NAMES[LANG_CODES.index(lang)]}")
+        esp.picture(jpeg)                      # back to the photo while it is read
+        esp.status("READING")
+        result = wait_or_cancel(esp, read_document, server, jpeg, session, question, lang, style)
+        doc = result.get("document") or {}
+        if doc:
+            print(f"  [camera] {doc.get('kind')}: {doc.get('summary')}  (saved: {result.get('photo')})")
+        deliver(result, server, esp, play, pc_audio, question)
+    finally:
+        try:
+            cam.light(0)
+        except Exception:
+            pass
+        if watcher:
+            watcher.note_activity()
+            watcher.resume()
+
+
+def read_document(server, jpeg, session, question, lang="en", style="mixed"):
+    r = http().post(f"{server}/api/vision", files={"file": ("document.jpg", jpeg, "image/jpeg")},
+                    data={"session": session, "question": question, "language": lang, "style": style}, timeout=120)
+    r.raise_for_status()
+    return r.json()
+
+
 def standalone(server, session, text):
     """The question with "it" / "there" / "and for ECE?" filled in from this
     session's conversation (the server remembers it); unchanged on any error."""
@@ -1076,6 +1299,10 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
         if not show_native(esp, "Q", question, "", lang):
             esp.question(q.get("display") or question)   # shown now, while the answer is prepared
     t0 = time.time()
+    if esp and esp.mode != "planner" and DOC_INTENT.search(english):
+        # "Can you check this receipt?" - read the document held up to the camera.
+        scan_document(server, esp, english, session, lang, style, play, pc_audio)
+        return
     if esp and esp.mode == "planner":
         # Features > AI Planner: the request becomes tasks, a checked journey and a QR.
         result = wait_or_cancel(esp, agent_turn, server, english, esp.plan_session, lang, style)
@@ -1090,12 +1317,17 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
     if full != english:
         print(f"           (follow-up, understood as: {full})")
     # Small talk ("hi, how are you?") goes straight to the server: no campus search.
-    result = None if smalltalk.kind(english) else wait_or_cancel(esp, ask_campus_platform, server, full, lang, style)
-    if result is not None:
-        remember(server, session, english, result.get("answer_en") or result.get("answer", ""))
+    result = None if smalltalk.kind(english) else wait_or_cancel(esp, ask_campus_platform, server, full, lang, style,
+                                                                     session=session)
     if result is None:
-        result = wait_or_cancel(esp, ask_text, server, english, session) if lang == "en" \
-            else wait_or_cancel(esp, ask_text, server, english, session, lang, style)
+        ask = english
+        target = map_target(full) if MAP_INTENT.search(full) else ""
+        if target and not smalltalk.kind(english):
+            # "how to go to the hostel" when it is not on the campus map: the
+            # knowledge base says where it is ("Where are the hostels").
+            ask = f"Where is the {target} at BIET?"
+        result = wait_or_cancel(esp, ask_text, server, ask, session) if lang == "en" \
+            else wait_or_cancel(esp, ask_text, server, ask, session, lang, style)
     print(f"           ({time.time() - t0:.1f}s)")
     deliver(result, server, esp, play, pc_audio, question)
     # Routes and plans open their QR by themselves, unless STOP or SHOW QR was pressed.
@@ -1117,6 +1349,107 @@ _MAP_FILLER = {
 }
 
 
+_STEP = re.compile(r"^(Walk|Continue straight for|(?:Turn|Bear|Keep) (?:left|right) and walk) (\d+) m to (.+?)\.?$", re.I)
+
+
+def tidy_steps(steps):
+    """The website's route, said the way a person would: straight runs between
+    turns joined up, and no "to Path point" (the bends traced along a road).
+      27 m to Path point, 16 m to Path point, bear right 14 m ...
+      -> Walk 58 m, then bear right and walk 136 m, ... to Canteen entrance."""
+    out, legs = [], []
+    for s in steps or []:
+        s = str(s).strip()
+        m = _STEP.match(s)
+        if not m:
+            if legs:
+                out.append(_legs_text(legs))
+                legs = []
+            if not s.lower().startswith("you have arrived"):
+                out.append(s)
+            continue
+        verb, dist, to = m.group(1), int(m.group(2)), m.group(3)
+        if verb.lower().startswith("continue") and legs:
+            legs[-1][1] += dist
+            legs[-1][2] = to
+        else:
+            legs.append([verb, dist, to])
+    if legs:
+        out.append(_legs_text(legs))
+    return out
+
+
+def _legs_text(legs):
+    parts = []
+    for i, (verb, dist, to) in enumerate(legs):
+        verb = "Walk" if verb.lower().startswith(("walk", "continue")) else verb
+        text = f"{verb if i == 0 else verb[0].lower() + verb[1:]} {dist} m"
+        if not to.lower().startswith("path point"):
+            text += f" to {to}"
+        parts.append(text)
+    return ", then ".join(parts) + "."
+
+
+# Short names visitors use for places on the campus map.
+PLACE_ALIASES = {
+    "cse": "computer science", "cs": "computer science", "computer": "computer science",
+    "ds": "data science", "canteen": "canteen", "cafeteria": "canteen", "cafe": "canteen", "food": "canteen",
+    "admin": "administration", "administrative": "administration", "office": "administration",
+    "principal": "administration", "admission": "administration", "admissions": "administration",
+    "accounts": "administration", "auditorium": "auditorium cultural", "ssm": "cultural",
+    "mallikarjun": "cultural", "textiles": "textile", "main gate": "front gate", "entrance": "front gate",
+    "ground": "ground", "playground": "ground", "library": "library",
+}
+_PLACE_STOP = {"the", "of", "and", "biet", "college", "department", "dept", "block", "entrance", "building", "bapuji"}
+_PLACES = {"at": 0.0, "list": []}
+
+
+def map_places():
+    """[(name, place id)] from the published campus map, cached for 10 minutes.
+    The map's labels are what visitors see, so they are matched as well as the
+    website's own search."""
+    if time.time() - _PLACES["at"] < 600 and _PLACES["list"]:
+        return _PLACES["list"]
+    project = os.getenv("FIREBASE_PROJECT_ID", "campus-mithra-c8d7b")
+    url = f"https://firestore.googleapis.com/v1/projects/{project}/databases/(default)/documents/campusMap/main"
+    try:
+        doc = http().get(url, timeout=10).json()
+        nodes = doc["fields"]["nodes"]["arrayValue"]["values"]
+        places = []
+        for n in nodes:
+            f = n.get("mapValue", {}).get("fields", {})
+            label = f.get("label", {}).get("stringValue", "")
+            bid = f.get("buildingId", {}).get("stringValue", "")
+            if bid and label:
+                places.append((re.sub(r"\s+entrance$", "", label, flags=re.I), bid))
+        _PLACES.update(at=time.time(), list=places)
+    except Exception as exc:
+        print(f"           (campus map unavailable: {exc})")
+    return _PLACES["list"]
+
+
+def _place_words(text):
+    low = f" {text.lower()} "
+    for short, full in PLACE_ALIASES.items():
+        low = re.sub(rf"\b{re.escape(short)}\b", f" {full} ", low)
+    return {w for w in re.findall(r"[a-z]+", low) if w not in _PLACE_STOP and len(w) > 1}
+
+
+def match_map_place(target):
+    """The map place a visitor means ("cse", "canteen", "admin"), or None."""
+    want = _place_words(target)
+    best, best_score = None, 0.0
+    for name, pid in map_places():
+        have = _place_words(name)
+        common = want & have
+        if not common:
+            continue
+        score = len(common) / len(want) + len(common) / (len(have) * 10)   # cover what was asked, then tightest
+        if score > best_score:
+            best, best_score = (name, pid), score
+    return best if best_score >= 0.5 else None
+
+
 def route_evidence(route):
     """The kiosk's route to a place, as sentences for Gemma. Plain words matter:
     the server's grounding check only accepts answer words found in the
@@ -1128,7 +1461,8 @@ def route_evidence(route):
     text += f"From this kiosk it is a walking distance of {d} m, about a {m} minute walk away ({m} minutes). "
     if route.get("accessible"):
         text += "The route is step-free. "
-    return (text + "Route: " + " ".join(route.get("steps") or []))[:1200]
+    return (text + "Route: " + " ".join(tidy_steps(route.get("steps")))
+            + f" You arrive at {name}.")[:1200]
 
 
 def map_target(question):
@@ -1142,7 +1476,7 @@ def map_target(question):
     return "" if target.lower() in {"campus", "college"} else target
 
 
-def ask_campus_platform(server, question, language="en", style="mixed"):
+def ask_campus_platform(server, question, language="en", style="mixed", session="kiosk"):
     """Search the authenticated published-campus index before asking Gemma."""
     base = os.getenv("CAMPUS_API_URL", "").strip()
     key = os.getenv("CAMPUS_KIOSK_KEY", "").strip()
@@ -1169,11 +1503,19 @@ def ask_campus_platform(server, question, language="en", style="mixed"):
         if map_intent:
             target = map_target(q)
             if target:
-                matches = api.search(target)
-                place = next((item for item in matches if item.get("kind") in {"location", "building"}), None)
+                # The map's own labels first ("canteen", "cse", "admin" all work),
+                # then the website's search for everything else it publishes.
+                on_map = match_map_place(target)
+                if on_map:
+                    place = {"kind": "building", "id": on_map[1], "name": on_map[0]}
+                else:
+                    matches = api.search(target)
+                    place = next((item for item in matches if item.get("kind") in {"location", "building"}), None)
                 if place:
                     try:
                         route = api.directions(place["id"])
+                        if on_map:                         # the label the visitor sees on the map
+                            route["destination"] = {**(route.get("destination") or {}), "name": on_map[0]}
                         qr = route.get("qrUrl")
                         qr_label = f"{route['destination']['name']}: {route.get('distanceM')} m, about {route.get('minutes')} min walk"
                         context.append({"source": "campus_map.md", "title": route["destination"]["name"], "text": route_evidence(route)})
@@ -1199,7 +1541,13 @@ def ask_campus_platform(server, question, language="en", style="mixed"):
         if not context and wants_notices:
             context.extend(_campus_context("announcements", api.announcements(100), question))
         context = context[:30]
-        payload = {"question": question, "session": "kiosk", "campus_context": context}
+        if map_intent and not context:
+            # Not on the campus map (the hostels, for example): the knowledge
+            # base still says where it is.
+            print(f"           (not on the campus map: {map_target(q) or q}; answering from the knowledge base)")
+            return None
+        # The visitor's own session, so the answer joins their conversation (server/memory.py).
+        payload = {"question": question, "session": session, "campus_context": context}
         signature = context_signature(payload, key)
         # The reply language is not part of the signed evidence.
         body = {**payload, "language": language, "style": style} if language != "en" else payload
@@ -1387,6 +1735,21 @@ def run_button_mode(server, esp, args, mic=None):
                 for result, card, text in attendance.feedback():
                     print(f"  attendance: card {card} -> {result} ({text})")
                     esp.status(text)
+            # The camera: welcome a visitor who walks up (once per visit, never in
+            # the middle of a conversation), and start fresh when they leave.
+            if rec is None and esp.watcher:
+                for event in esp.watcher.poll():
+                    if event == "arrived":
+                        esp.watcher.pause()
+                        try:
+                            greet_visitor(server, esp, args)
+                        finally:
+                            esp.watcher.resume()
+                        esp.watcher.note_activity()
+                        last_hb = time.time()
+                    elif event == "left":
+                        print("  [camera] the visitor left - the next one gets a fresh chat")
+                        args.session = f"kiosk-{uuid.uuid4().hex[:8]}"
 
             ev = esp.next_event(0.2)
             if ev is None:
@@ -1415,6 +1778,9 @@ def run_button_mode(server, esp, args, mic=None):
 
             if line == "REC:START":
                 rec, rec_last = bytearray(), time.time()
+                if esp.watcher:
+                    esp.watcher.note_activity()        # someone is talking to the kiosk
+                    esp.watcher.pause()                # the kiosk link is busy until the answer is done
                 if mic:
                     try:
                         mic.start()
@@ -1439,6 +1805,23 @@ def run_button_mode(server, esp, args, mic=None):
                     rec = None
                     esp.idle()
                     last_hb = time.time()
+                    if esp.watcher:
+                        esp.watcher.note_activity()
+                        esp.watcher.resume()
+            elif line == "FEAT:scan":
+                # Features > Scan Document: photograph the document and read it.
+                try:
+                    scan_document(server, esp, "What is this document and what should I do with it?",
+                                  args.session, play=not args.no_audio, pc_audio=args.pc_audio)
+                except Cancelled as why:
+                    print(f"  (stopped: {why})")
+                except Exception as exc:
+                    print(f"  Document reading failed: {exc}")
+                    esp.answer("Sorry, I couldn't read the document. Please try again.")
+                finally:
+                    esp.status("ready")
+                    esp.idle()
+                    last_hb = time.time()
             elif line.startswith("FEAT:"):
                 # Features menu: "FEAT:planner" opens the AI Planner (a new visitor),
                 # "FEAT:off" goes back to plain questions.
@@ -1453,6 +1836,8 @@ def run_button_mode(server, esp, args, mic=None):
                 rec = None
                 if mic:
                     mic.cancel()
+                if esp.watcher:
+                    esp.watcher.resume()
             elif line.startswith("RFID:"):
                 # A card tap from the UNO Q reader (docs/RFID_PROTOCOL.md).
                 if attendance is None:
@@ -1517,6 +1902,9 @@ def main(argv=None):
                     help="which mic the kiosk's talk button records: the PC's (default) or "
                          "the kiosk's INMP441")
     ap.add_argument("--session", default="pc")
+    ap.add_argument("--camera", default=os.getenv("KIOSK_CAMERA", "auto"),
+                    help="the kiosk's camera: auto (the ESP32-CAM wired to the kiosk board, else one on its own USB, else webcam 0), "
+                         "kiosk, COMx, webcam:N, or off")
     args = ap.parse_args(argv)
 
     if args.ask:
@@ -1554,8 +1942,19 @@ def main(argv=None):
                         print(f"  The PC microphone cannot be used: {exc}\n"
                               "  (or use the kiosk's own mic: --button-mic kiosk)")
                         return 1
+                # The camera: greets visitors and reads documents. The kiosk works
+                # exactly as before without one.
+                import camera_link
+                esp.cam, note = camera_link.open_camera(args.camera, skip_port=esp.port, esp=esp)
+                print(note)
+                if esp.cam:
+                    esp.watcher = camera_link.VisitorWatcher(esp.cam)
                 run_button_mode(args.server, esp, args, mic)
             finally:
+                if esp.watcher:
+                    esp.watcher.close()
+                if esp.cam:
+                    esp.cam.close()
                 if mic:
                     mic.close()
                 if pa:
