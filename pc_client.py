@@ -779,7 +779,7 @@ class Esp32Link:
         return default
 
     def pending_qr(self, url, label=""):
-        """What the SHOW QR button opens for the current answer."""
+        """What the SHOW QR button opens for the current answer ("" = no QR, the button goes)."""
         label = re.sub(r"[|\r\n]+", " ", label).strip()[:120]
         self._send(f"QU:{url}|{label}" if label else f"QU:{url}")
 
@@ -974,8 +974,8 @@ def deliver(result, server, esp=None, play=True, pc_audio=False, question=""):
         esp.source(", ".join(sources))     # before the answer, so it draws once
         if not show_native(esp, "A", question, answer, result.get("language", "en")):
             esp.answer(result.get("answer_display") or answer)   # the TFT's fonts are Latin only
-        if result.get("qr_url"):
-            esp.pending_qr(result["qr_url"], result.get("qr_label", ""))
+        # Every answer sets SHOW QR: its own link, or none - never the previous answer's.
+        esp.pending_qr(result.get("qr_url") or "", result.get("qr_label", ""))
     if not (play and result.get("audio_id")):
         if esp:
             esp.status("ready")
@@ -1131,6 +1131,7 @@ def greet_visitor(server, esp, args):
     if esp.mode == "planner":
         esp.plan_session = f"kiosk-plan-{uuid.uuid4().hex[:8]}"
     print(f"\n  [camera] visitor at the kiosk - welcome (chat {args.session})")
+    esp.pending_qr("")                     # not the last visitor's QR
     if not show_native(esp, "A", "", f"{GREETING_EN}\n{GREETING_KN}", "kn"):
         esp.answer(GREETING_EN)
     esp.status("welcome")
@@ -1750,6 +1751,7 @@ def run_button_mode(server, esp, args, mic=None):
                     elif event == "left":
                         print("  [camera] the visitor left - the next one gets a fresh chat")
                         args.session = f"kiosk-{uuid.uuid4().hex[:8]}"
+                        esp.pending_qr("")         # their QR leaves with them
 
             ev = esp.next_event(0.2)
             if ev is None:

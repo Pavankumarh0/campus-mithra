@@ -350,7 +350,8 @@ async def api_ask(body: Ask, request: Request):
     r = await localize(await answer_question(body.question, body.session, body.campus_context), body.language, body.style)
     if r.get("in_scope") and not r.get("qr_url") and r.get("via") in ("gemma", "facts", "kb-direct"):
         # the answer itself, to take away on a phone (SHOW QR on the kiosk)
-        r.update(qr_url=planner.share_link("a", body.question, r.get("answer_en") or r["answer"], sources=r.get("sources") or []),
+        # titled with the full question: "where is it?" -> "Where is the library?"
+        r.update(qr_url=planner.share_link("a", r.get("understood_as") or body.question, r.get("answer_en") or r["answer"], sources=r.get("sources") or []),
                  qr_label="This answer on your phone")
     if body.session in ("kiosk", "pc") and r.get("audio_id") in AUDIO:
         kiosk_speech(AUDIO[r["audio_id"]])       # under way before the kiosk asks for it
