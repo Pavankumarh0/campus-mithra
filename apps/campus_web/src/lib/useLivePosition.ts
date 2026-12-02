@@ -28,7 +28,9 @@ export function useLivePosition(enabled: boolean): { status: LiveStatus; fix: Fi
     const toFix = (p: GeolocationPosition): Fix =>
       ({ lat: p.coords.latitude, lng: p.coords.longitude, accuracyM: Math.round(p.coords.accuracy), at: p.timestamp });
 
-    // 1. Quick and rough: accepted only until a GPS fix arrives.
+    // 1. Quick and rough: accepted only until a GPS fix arrives. Only a fresh
+    // one (10 s): an older cached fix is where the phone WAS - a visitor who
+    // walked from the library to the placements office was shown at the library.
     navigator.geolocation.getCurrentPosition(
       (p) => {
         if (!alive || precise) return;
@@ -37,15 +39,16 @@ export function useLivePosition(enabled: boolean): { status: LiveStatus; fix: Fi
         setStatus('tracking');
       },
       () => { /* the GPS watch below reports problems */ },
-      { enableHighAccuracy: false, maximumAge: 120_000, timeout: 4000 },
+      { enableHighAccuracy: false, maximumAge: 10_000, timeout: 4000 },
     );
 
     // 2. Precise and live: every GPS update, as often as the phone gives them.
+    // Always the newest one: the phone's own GPS is where it is now, even when
+    // it reports a wider circle than the rough fix claimed.
     const id = navigator.geolocation.watchPosition(
       (p) => {
         if (!alive) return;
-        const f = toFix(p);
-        setFix((old) => (!precise && old && f.accuracyM > old.accuracyM * 1.5 && Date.now() - old.at < 15_000 ? old : f));
+        setFix(toFix(p));
         precise = true;
         have = true;
         setStatus('tracking');

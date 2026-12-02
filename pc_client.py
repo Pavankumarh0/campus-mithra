@@ -1339,12 +1339,15 @@ def handle_question(server, question, session, esp, play, pc_audio, heard=None):
 # "where is X", "give me a map to go X", "show me the way to X", "how can I reach X"...
 MAP_INTENT = re.compile(
     r"\b(where(?:'s| is| are)|directions?|route|navigate|guide me|take me|"
-    r"how (?:do|can|should) i (?:get|go|reach)|how to (?:get|go|reach)|(?:the )?way to|path to|maps?|locate)\b", re.I)
+    r"how (?:do|can|should) i (?:get|go|reach)|how to (?:get|go|reach)|(?:the )?way to|path to|maps?|locate|"
+    # "get me to the back gate", "bring me to...", "lead me to...", "I want to go to...", "walk to..."
+    r"(?:get|bring|lead|walk|show) (?:me|us) (?:to|till|up to)|(?:go|walk|get|going) to)\b", re.I)
 # Words left at either end once the intent phrase is gone: "give me a ... to go".
 _MAP_FILLER = {
     "please", "can", "could", "would", "you", "u", "me", "i", "we", "give", "show", "display", "open", "send", "get",
     "want", "need", "wanna", "a", "an", "the", "to", "go", "towards", "toward", "for", "of", "into", "in", "at",
     "find", "reach", "qr", "code", "now", "here", "from", "this", "kiosk", "and", "on", "my", "phone", "is",
+    "bring", "lead", "walk", "us", "till", "up", "going", "let", "lets", "let's", "help",
     # forms of address, common at the start of translated Kanglish/Hinglish
     "sir", "madam", "maam", "brother", "sister", "bhai", "anna", "akka", "hello", "hi", "hey", "excuse", "ok", "okay",
 }
