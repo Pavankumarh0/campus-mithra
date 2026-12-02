@@ -109,6 +109,33 @@ def _encode(obj: dict) -> str:
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
 
+_saved: dict[str, str] = {}      # data -> short link, so a repeated plan is saved once
+
+
+def _save(data: str) -> str | None:
+    """https://<site>/plan?s=<id> for the whole plan, saved through the kiosk API
+    (apps/campus_web/src/app/api/kiosk/v1/share). None when it cannot be saved."""
+    if data in _saved:
+        return _saved[data]
+    key = os.getenv("CAMPUS_KIOSK_KEY", "").strip()
+    if not key:
+        return None
+    try:
+        r = httpx.post(f"{SITE()}/api/kiosk/v1/share", json={"data": data}, timeout=6.0,
+                       headers={"Authorization": f"Bearer {key}"})
+        if r.status_code != 201:
+            log.warning("saving the plan for its QR: HTTP %s %s", r.status_code, r.text[:160])
+            return None
+        link = f"{SITE()}{r.json()['path']}"
+    except Exception as e:
+        log.warning("saving the plan for its QR failed: %s", e)
+        return None
+    if len(_saved) > 200:
+        _saved.clear()
+    _saved[data] = link
+    return link
+
+
 def share_link(kind: str, title: str, text: str = "", plan: dict | None = None, sources=()) -> str:
     """https://<site>/plan#<data> that fits the kiosk QR, shortening the text until it does.
     kind: "p" plan, "a" answer."""
@@ -119,6 +146,14 @@ def share_link(kind: str, title: str, text: str = "", plan: dict | None = None, 
                    r=plan["rules"], c=plan["contact"])
     else:
         obj.update(a=text, src=list(sources)[:2])
+    # A plan, or anything too long for the QR, is saved on the website whole:
+    # the QR then holds only /plan?s=<id> (small, quick to scan). Without the
+    # website, the link carries the plan itself, shortened to fit.
+    full = _encode(obj)
+    if plan or len(base) + len(full) > MAX_LINK:
+        saved = _save(full)
+        if saved:
+            return saved
     for _ in range(40):
         link = base + _encode(obj)
         if len(link) <= MAX_LINK:

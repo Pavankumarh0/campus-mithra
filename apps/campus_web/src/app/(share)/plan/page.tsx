@@ -17,6 +17,18 @@ export default function PlanPage() {
 
   useEffect(() => {
     const read = () => {
+      // /plan?s=<id>: a long plan the kiosk saved on the site (short QR code);
+      // /plan#<data>: the plan inside the link itself.
+      const saved = new URLSearchParams(window.location.search).get('s');
+      if (saved) {
+        setKey(`plan-done:s:${saved}`);
+        void fetch(`/api/share/${encodeURIComponent(saved)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((r: { data?: string } | null) => (r?.data ? decodePlan(r.data) : null))
+          .catch(() => null)
+          .then(setPlan);
+        return;
+      }
       const hash = window.location.hash;
       setKey(`plan-done:${hash.slice(1, 61)}`);
       void decodePlan(hash).then(setPlan);
